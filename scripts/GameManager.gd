@@ -135,11 +135,13 @@ const SPRITE_SHEETS: Dictionary = {
 		"heavy": {"path": "res://assets/fighters/infj/frames/v3/heavy_dual_sheet.png", "cols": 4, "rows": 2, "start": 0, "frames": 4, "fps": 12.0, "loop": false},
 		"heavy_surface": {"path": "res://assets/fighters/infj/frames/v3/heavy_dual_sheet.png", "cols": 4, "rows": 2, "start": 0, "frames": 4, "fps": 12.0, "loop": false},
 		"heavy_shadow": {"path": "res://assets/fighters/infj/frames/v3/heavy_dual_sheet.png", "cols": 4, "rows": 2, "start": 4, "frames": 4, "fps": 12.0, "loop": false},
-		"skill": {"path": "res://assets/fighters/infj/frames/skill_sheet.png", "cols": 4, "rows": 1, "start": 0, "frames": 4, "fps": 12.0, "loop": false},
+		"skill": {"path": "res://assets/fighters/infj/frames/v3/skill_cast_sheet.png", "cols": 2, "rows": 2, "start": 0, "frames": 4, "fps": 14.0, "loop": false, "fallback_path": "res://assets/fighters/infj/frames/skill_sheet.png", "fallback_cols": 4, "fallback_rows": 1, "fallback_frames": 4},
 		"skill1_charge": {"path": "res://assets/fighters/infj/frames/v3/skill1_charge_sheet.png", "cols": 3, "rows": 2, "start": 0, "frames": 5, "fps": 10.0, "loop": true, "loop_start": 2},
 		"skill2_charge": {"path": "res://assets/fighters/infj/frames/v3/skill2_charge_sheet.png", "cols": 3, "rows": 2, "start": 0, "frames": 6, "fps": 10.0, "loop": true, "loop_start": 2},
 		"ultimate": {"path": "res://assets/fighters/infj/frames/v3/ultimate_sheet.png", "cols": 4, "rows": 4, "start": 0, "frames": 16, "fps": 18.0, "loop": false},
-		"hit": {"path": "res://assets/fighters/infj/frames/hit_sheet.png", "cols": 2, "rows": 1, "start": 0, "frames": 2, "fps": 10.0, "loop": false}
+		"block_hit": {"path": "res://assets/fighters/infj/frames/v3/guard_sheet.png", "cols": 4, "rows": 2, "start": 4, "frames": 4, "fps": 16.0, "loop": false},
+		"hit": {"path": "res://assets/fighters/infj/frames/v3/hit_sheet.png", "cols": 2, "rows": 2, "start": 0, "frames": 4, "fps": 14.0, "loop": false, "fallback_path": "res://assets/fighters/infj/frames/hit_sheet.png", "fallback_cols": 2, "fallback_rows": 1, "fallback_frames": 2},
+		"ko": {"path": "res://assets/fighters/infj/frames/v3/ko_sheet.png", "cols": 4, "rows": 2, "start": 0, "frames": 8, "fps": 11.0, "loop": false}
 	}
 }
 
@@ -189,6 +191,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	reset_match_state()
 	load_keybindings()
+	ensure_gamepad_bindings()
 
 func reset_match_state() -> void:
 	p1_rounds = 0
@@ -210,10 +213,78 @@ func record_stat(player_idx: int, key: String, val: int) -> void:
 
 func _process(delta: float) -> void:
 	if hitstop_timer > 0.0:
-		hitstop_timer -= delta
+		hitstop_timer -= delta / maxf(0.05, Engine.time_scale)
 		if hitstop_timer <= 0.0:
 			hitstop_timer = 0.0
 			sync_battle_pause()
+
+func _erase_key_events(action_name: String) -> void:
+	var to_remove: Array[InputEvent] = []
+	for ev in InputMap.action_get_events(action_name):
+		if ev is InputEventKey:
+			to_remove.append(ev)
+	for ev in to_remove:
+		InputMap.action_erase_event(action_name, ev)
+
+func _add_joy_button_if_missing(action_name: String, device_id: int, btn: JoyButton) -> void:
+	for ev in InputMap.action_get_events(action_name):
+		if ev is InputEventJoypadButton:
+			var jev := ev as InputEventJoypadButton
+			if jev.device == device_id and jev.button_index == btn:
+				return
+	var new_ev := InputEventJoypadButton.new()
+	new_ev.device = device_id
+	new_ev.button_index = btn
+	InputMap.action_add_event(action_name, new_ev)
+
+func _add_joy_axis_if_missing(action_name: String, device_id: int, axis: JoyAxis, axis_val: float) -> void:
+	for ev in InputMap.action_get_events(action_name):
+		if ev is InputEventJoypadMotion:
+			var mev := ev as InputEventJoypadMotion
+			if mev.device == device_id and mev.axis == axis and signf(mev.axis_value) == signf(axis_val):
+				return
+	var new_ev := InputEventJoypadMotion.new()
+	new_ev.device = device_id
+	new_ev.axis = axis
+	new_ev.axis_value = axis_val
+	InputMap.action_add_event(action_name, new_ev)
+
+func ensure_gamepad_bindings() -> void:
+	for p_idx in [1, 2]:
+		var dev: int = p_idx - 1
+		var prefix: String = "p%d_" % p_idx
+		if InputMap.has_action(prefix + "left"):
+			InputMap.action_set_deadzone(prefix + "left", 0.35)
+			_add_joy_button_if_missing(prefix + "left", dev, JOY_BUTTON_DPAD_LEFT)
+			_add_joy_axis_if_missing(prefix + "left", dev, JOY_AXIS_LEFT_X, -1.0)
+		if InputMap.has_action(prefix + "right"):
+			InputMap.action_set_deadzone(prefix + "right", 0.35)
+			_add_joy_button_if_missing(prefix + "right", dev, JOY_BUTTON_DPAD_RIGHT)
+			_add_joy_axis_if_missing(prefix + "right", dev, JOY_AXIS_LEFT_X, 1.0)
+		if InputMap.has_action(prefix + "up"):
+			InputMap.action_set_deadzone(prefix + "up", 0.45)
+			_add_joy_button_if_missing(prefix + "up", dev, JOY_BUTTON_DPAD_UP)
+			_add_joy_axis_if_missing(prefix + "up", dev, JOY_AXIS_LEFT_Y, -1.0)
+			_add_joy_button_if_missing(prefix + "up", dev, JOY_BUTTON_A)
+		if InputMap.has_action(prefix + "guard"):
+			InputMap.action_set_deadzone(prefix + "guard", 0.45)
+			_add_joy_button_if_missing(prefix + "guard", dev, JOY_BUTTON_DPAD_DOWN)
+			_add_joy_axis_if_missing(prefix + "guard", dev, JOY_AXIS_LEFT_Y, 1.0)
+			_add_joy_button_if_missing(prefix + "guard", dev, JOY_BUTTON_LEFT_SHOULDER)
+		if InputMap.has_action(prefix + "light"):
+			_add_joy_button_if_missing(prefix + "light", dev, JOY_BUTTON_X)
+		if InputMap.has_action(prefix + "heavy"):
+			_add_joy_button_if_missing(prefix + "heavy", dev, JOY_BUTTON_Y)
+		if InputMap.has_action(prefix + "dash"):
+			_add_joy_button_if_missing(prefix + "dash", dev, JOY_BUTTON_B)
+		if InputMap.has_action(prefix + "skill1"):
+			_add_joy_button_if_missing(prefix + "skill1", dev, JOY_BUTTON_RIGHT_SHOULDER)
+		if InputMap.has_action(prefix + "skill2"):
+			InputMap.action_set_deadzone(prefix + "skill2", 0.35)
+			_add_joy_axis_if_missing(prefix + "skill2", dev, JOY_AXIS_TRIGGER_RIGHT, 1.0)
+		if InputMap.has_action(prefix + "ult"):
+			InputMap.action_set_deadzone(prefix + "ult", 0.35)
+			_add_joy_axis_if_missing(prefix + "ult", dev, JOY_AXIS_TRIGGER_LEFT, 1.0)
 
 func load_keybindings() -> void:
 	var cfg := ConfigFile.new()
@@ -227,7 +298,7 @@ func load_keybindings() -> void:
 		if cfg.has_section_key("keybindings", action_name):
 			var codes: Variant = cfg.get_value("keybindings", action_name)
 			if codes is Array and not (codes as Array).is_empty():
-				InputMap.action_erase_events(action_name)
+				_erase_key_events(action_name)
 				for kc in (codes as Array):
 					var ev := InputEventKey.new()
 					ev.physical_keycode = int(kc)
@@ -252,7 +323,7 @@ func save_keybindings() -> void:
 func rebind_action(action_name: String, physical_keycode: int) -> void:
 	if not InputMap.has_action(action_name):
 		return
-	InputMap.action_erase_events(action_name)
+	_erase_key_events(action_name)
 	var ev := InputEventKey.new()
 	ev.physical_keycode = physical_keycode
 	InputMap.action_add_event(action_name, ev)
@@ -263,12 +334,13 @@ func reset_default_keybindings() -> void:
 	for action_name: String in DEFAULT_KEYS.keys():
 		if not InputMap.has_action(action_name):
 			continue
-		InputMap.action_erase_events(action_name)
+		_erase_key_events(action_name)
 		var defaults: Array = DEFAULT_KEYS[action_name] as Array
 		for kc in defaults:
 			var ev := InputEventKey.new()
 			ev.physical_keycode = int(kc)
 			InputMap.action_add_event(action_name, ev)
+	ensure_gamepad_bindings()
 	save_keybindings()
 	keybindings_changed.emit()
 

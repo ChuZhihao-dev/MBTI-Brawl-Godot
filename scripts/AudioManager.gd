@@ -58,12 +58,26 @@ func start_battle_bgm() -> void:
 		return
 	_bgm_player.stream = _bgm_stream
 	_bgm_player.volume_db = -14.5
+	_bgm_player.pitch_scale = 1.0
 	if not bgm_muted and not _bgm_player.playing:
 		_bgm_player.play()
 
+func set_bgm_intense(intense: bool) -> void:
+	if _bgm_player == null:
+		return
+	var target_pitch: float = 1.08 if intense else 1.0
+	var target_vol: float = -12.8 if intense else -14.5
+	var tw := create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(_bgm_player, "pitch_scale", target_pitch, 0.45)
+	tw.tween_property(_bgm_player, "volume_db", target_vol, 0.45)
+
 func stop_bgm() -> void:
-	if _bgm_player and _bgm_player.playing:
-		_bgm_player.stop()
+	if _bgm_player:
+		_bgm_player.pitch_scale = 1.0
+		_bgm_player.volume_db = -14.5
+		if _bgm_player.playing:
+			_bgm_player.stop()
 
 func play_sfx(sfx_name: String, volume_db: float = -4.0, pitch_scale: float = 1.0) -> void:
 	if muted or not _streams.has(sfx_name):

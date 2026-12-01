@@ -105,6 +105,20 @@ func reset_for_new_round(spawn_pos: Vector2, keep_ep_ratio: float = 0.3) -> void
 	_combo_reset_timer = 0.0
 	super.reset_for_new_round(spawn_pos, keep_ep_ratio)
 
+func _on_ko_entered() -> void:
+	var vfx := BattleVFX.get_current(get_tree())
+	if vfx:
+		vfx.spawn_wall_impact(global_position + Vector2(0.0, -56.0), -float(facing), _get_stance_color())
+		vfx.spawn_ember_burst(global_position + Vector2(0.0, -56.0), SURFACE_COLOR, 14)
+		vfx.spawn_ember_burst(global_position + Vector2(0.0, -56.0), SHADOW_COLOR, 14)
+	AudioManager.play_sfx("glass_shatter", -5.0, 1.08)
+	if _sheet_textures.has("ko"):
+		_play_anim("ko", true)
+	elif _sheet_textures.has("hit"):
+		_play_anim("hit", true)
+		if sprite:
+			sprite.frame = 1
+
 func _physics_process(delta: float) -> void:
 	_emblem_phase += delta * 4.2
 	_blink_trail_timer = maxf(0.0, _blink_trail_timer - delta)

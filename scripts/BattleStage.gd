@@ -23,6 +23,7 @@ const PRACTICE_POSITIONS: Array[Vector2] = [Vector2(855.0, 945.0), Vector2(760.0
 @onready var hud: CanvasLayer = $HUD
 
 func _ready() -> void:
+	Engine.time_scale = 1.0
 	practice_mode = GameManager.battle_mode == "practice"
 	GameManager.is_pause_menu_open = false
 	GameManager.hitstop_timer = 0.0
@@ -187,6 +188,7 @@ func _replace_practice_fighters(first_id: String, second_id: String) -> void:
 	hud.bind_fighters(p1, p2)
 
 func _exit_tree() -> void:
+	Engine.time_scale = 1.0
 	AudioManager.stop_bgm()
 
 func _get_round_label() -> String:
@@ -197,6 +199,8 @@ func _get_round_label() -> String:
 func _play_round_intro() -> void:
 	match_started = false
 	round_ending = false
+	var is_match_point: bool = (GameManager.p1_rounds >= GameManager.rounds_to_win - 1) or (GameManager.p2_rounds >= GameManager.rounds_to_win - 1)
+	AudioManager.set_bgm_intense(is_match_point)
 	if p1:
 		p1.battle_locked = true
 	if p2:
@@ -292,9 +296,22 @@ func _finish_round(winner: BaseFighter, reason: String, by_ultimate: bool) -> vo
 	if series_done:
 		match_ended = true
 		AudioManager.stop_bgm()
+		if reason != "TIME UP!":
+			var loser: BaseFighter = p2 if winner == p1 else p1
+			var focus_pos: Vector2 = (loser.global_position + Vector2(0.0, -56.0)) if is_instance_valid(loser) else Vector2(900.0, 480.0)
+			Engine.time_scale = 0.18
+			if camera and camera.has_method("trigger_ko_focus"):
+				camera.trigger_ko_focus(focus_pos, 0.52, 1.34)
+			if vfx and vfx.has_method("play_dramatic_ko_fx"):
+				vfx.play_dramatic_ko_fx(0.52, winner.theme_color if is_instance_valid(winner) else Color("#facc15"))
+			var t_restore := get_tree().create_timer(0.46, true, false, true)
+			t_restore.timeout.connect(func() -> void:
+				Engine.time_scale = 1.0
+			)
 		if by_ultimate and winner and winner.fighter_id == "enfj" and vfx:
-			var t1 := get_tree().create_timer(0.75)
+			var t1 := get_tree().create_timer(0.80, true, false, true)
 			t1.timeout.connect(func() -> void:
+				Engine.time_scale = 1.0
 				if is_instance_valid(vfx):
 					vfx.play_empathy_finisher(winner.fighter_name, func() -> void:
 						if is_instance_valid(hud) and hud.has_method("show_ko_overlay"):
@@ -302,8 +319,9 @@ func _finish_round(winner: BaseFighter, reason: String, by_ultimate: bool) -> vo
 					)
 			)
 		else:
-			var t2 := get_tree().create_timer(1.2)
+			var t2 := get_tree().create_timer(1.25, true, false, true)
 			t2.timeout.connect(func() -> void:
+				Engine.time_scale = 1.0
 				if is_instance_valid(hud) and hud.has_method("show_ko_overlay"):
 					hud.show_ko_overlay(winner, reason)
 			)

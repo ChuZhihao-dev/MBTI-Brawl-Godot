@@ -699,3 +699,239 @@ func spawn_brush_tip_splatter(pos: Vector2, facing_dir: int) -> void:
 			if is_instance_valid(p):
 				p.queue_free()
 		)
+
+func play_dramatic_ko_fx(duration: float = 0.52, accent: Color = Color("#facc15")) -> void:
+	if _overlay_layer == null:
+		return
+	var fx := _DramaticSpeedlinesOverlay.new()
+	fx.duration = maxf(0.2, duration)
+	fx.accent_color = accent
+	fx.set_anchors_preset(Control.PRESET_FULL_RECT)
+	fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fx.process_mode = Node.PROCESS_MODE_ALWAYS
+	_overlay_layer.add_child(fx)
+
+func spawn_ground_crack(pos: Vector2, radius: float = 105.0, color: Color = Color("#fde047")) -> void:
+	var fx := _GroundCrackEffect.new()
+	fx.position = pos
+	fx.radius = radius
+	fx.accent_color = color
+	fx.z_index = 2
+	add_child(fx)
+
+func spawn_wall_impact(pos: Vector2, normal_x: float, color: Color = Color("#38bdf8")) -> void:
+	var fx := _WallImpactEffect.new()
+	fx.position = pos
+	fx.normal_x = 1.0 if normal_x >= 0.0 else -1.0
+	fx.accent_color = color
+	fx.z_index = 40
+	add_child(fx)
+
+
+class _DramaticSpeedlinesOverlay extends Control:
+	var duration: float = 0.52
+	var accent_color: Color = Color("#facc15")
+	var _elapsed: float = 0.0
+	var _rays: Array[Dictionary] = []
+
+	func _ready() -> void:
+		var count: int = 38
+		for i in range(count):
+			var base_ang: float = TAU * float(i) / float(count) + randf_range(-0.04, 0.04)
+			_rays.append({
+				"angle": base_ang,
+				"inner": randf_range(0.36, 0.54),
+				"width": randf_range(0.008, 0.024),
+				"is_accent": (i % 3 == 0)
+			})
+
+	func _process(delta: float) -> void:
+		var real_dt: float = delta / maxf(0.05, Engine.time_scale)
+		_elapsed += real_dt
+		if _elapsed >= duration:
+			queue_free()
+			return
+		queue_redraw()
+
+	func _draw() -> void:
+		var t: float = clampf(_elapsed / maxf(0.01, duration), 0.0, 1.0)
+		var alpha: float = clampf(1.0 - pow(t, 1.55), 0.0, 1.0)
+		var vp: Vector2 = size
+		if vp.x <= 1.0 or vp.y <= 1.0:
+			vp = get_viewport_rect().size
+		var center: Vector2 = vp * 0.5
+		var outer_r: float = vp.length() * 0.65
+
+		# 瞬时金白冲击闪光
+		if t < 0.28:
+			var flash_a: float = (1.0 - t / 0.28) * 0.42
+			draw_rect(Rect2(Vector2.ZERO, vp), Color(1.0, 0.98, 0.88, flash_a), true)
+
+		# 四周放射状漫画集中线（中央留白突出终结特写）
+		for r in _rays:
+			var ang: float = float(r["angle"])
+			var inner_r: float = outer_r * (float(r["inner"]) + t * 0.14)
+			var half_w: float = float(r["width"]) * (1.0 - t * 0.35)
+			var tip: Vector2 = center + Vector2(cos(ang), sin(ang)) * inner_r
+			var p1: Vector2 = center + Vector2(cos(ang - half_w), sin(ang - half_w)) * outer_r
+			var p2: Vector2 = center + Vector2(cos(ang + half_w), sin(ang + half_w)) * outer_r
+			var col: Color = accent_color if bool(r["is_accent"]) else Color(1.0, 1.0, 1.0)
+			col.a = alpha * (0.78 if bool(r["is_accent"]) else 0.55)
+			draw_colored_polygon(PackedVector2Array([tip, p1, p2]), col)
+
+
+class _GroundCrackEffect extends Node2D:
+	var radius: float = 105.0
+	var accent_color: Color = Color("#fde047")
+	var _elapsed: float = 0.0
+	var _duration: float = 1.2
+	var _cracks: Array[PackedVector2Array] = []
+	var _chips: Array[Dictionary] = []
+
+	func _ready() -> void:
+		var branch_count: int = 7
+		for i in range(branch_count):
+			var ang: float = TAU * float(i) / float(branch_count) + randf_range(-0.22, 0.22)
+			var pts := PackedVector2Array([Vector2.ZERO])
+			var segs: int = 3
+			for s in range(1, segs + 1):
+				var frac: float = float(s) / float(segs)
+				var jitter: float = randf_range(-0.22, 0.22)
+				var dist: float = radius * frac * randf_range(0.82, 1.08)
+				var pt := Vector2(cos(ang + jitter) * dist, sin(ang + jitter) * dist * 0.26)
+				pts.append(pt)
+			_cracks.append(pts)
+
+		for i in range(10):
+			var vx: float = randf_range(-210.0, 210.0)
+			var vy: float = randf_range(-290.0, -110.0)
+			_chips.append({
+				"pos": Vector2(randf_range(-radius * 0.35, radius * 0.35), randf_range(-4.0, 2.0)),
+				"vel": Vector2(vx, vy),
+				"rot": randf_range(0.0, TAU),
+				"vrot": randf_range(-9.0, 9.0),
+				"size": randf_range(4.5, 9.0),
+				"is_accent": (i % 3 == 0)
+			})
+
+	func _process(delta: float) -> void:
+		_elapsed += delta
+		if _elapsed >= _duration:
+			queue_free()
+			return
+		for c in _chips:
+			var vel: Vector2 = c["vel"]
+			vel.y += 920.0 * delta
+			c["vel"] = vel
+			var pos: Vector2 = c["pos"] + vel * delta
+			if pos.y > 4.0:
+				pos.y = 4.0
+				vel.y = -vel.y * 0.32
+				vel.x *= 0.72
+				c["vel"] = vel
+			c["pos"] = pos
+			c["rot"] = float(c["rot"]) + float(c["vrot"]) * delta
+		queue_redraw()
+
+	func _draw() -> void:
+		var t: float = clampf(_elapsed / _duration, 0.0, 1.0)
+		var crack_alpha: float = 1.0 if t < 0.55 else clampf(1.0 - (t - 0.55) / 0.45, 0.0, 1.0)
+		var glow_alpha: float = clampf(1.0 - t * 2.2, 0.0, 1.0)
+
+		# 地面中心低多边形裂坑阴影
+		var crater := PackedVector2Array()
+		for i in range(6):
+			var a: float = TAU * float(i) / 6.0
+			crater.append(Vector2(cos(a) * radius * 0.28, sin(a) * radius * 0.09))
+		draw_colored_polygon(crater, Color(0.06, 0.09, 0.16, 0.72 * crack_alpha))
+
+		for pts in _cracks:
+			draw_polyline(pts, Color(0.07, 0.10, 0.18, 0.90 * crack_alpha), 3.6, true)
+			if glow_alpha > 0.01:
+				draw_polyline(pts, Color(accent_color.r, accent_color.g, accent_color.b, 0.78 * glow_alpha), 1.8, true)
+
+		var chip_alpha: float = clampf(1.0 - t * 1.45, 0.0, 1.0)
+		if chip_alpha > 0.01:
+			for c in _chips:
+				var p: Vector2 = c["pos"]
+				var r: float = float(c["rot"])
+				var sz: float = float(c["size"])
+				var tri := PackedVector2Array([
+					p + Vector2(cos(r), sin(r)) * sz,
+					p + Vector2(cos(r + 2.2), sin(r + 2.2)) * sz * 0.82,
+					p + Vector2(cos(r + 4.3), sin(r + 4.3)) * sz * 0.72
+				])
+				var col: Color = accent_color if bool(c["is_accent"]) else Color("#475569")
+				col.a = chip_alpha * 0.92
+				draw_colored_polygon(tri, col)
+
+
+class _WallImpactEffect extends Node2D:
+	var normal_x: float = 1.0
+	var accent_color: Color = Color("#38bdf8")
+	var _elapsed: float = 0.0
+	var _duration: float = 0.56
+	var _cracks: Array[PackedVector2Array] = []
+	var _shards: Array[Dictionary] = []
+
+	func _ready() -> void:
+		for i in range(6):
+			var spread_ang: float = lerpf(-1.15, 1.15, float(i) / 5.0) + randf_range(-0.1, 0.1)
+			var dir_x: float = cos(spread_ang) * normal_x
+			var dir_y: float = sin(spread_ang)
+			var mid_dist: float = randf_range(26.0, 44.0)
+			var end_dist: float = randf_range(58.0, 92.0)
+			_cracks.append(PackedVector2Array([
+				Vector2.ZERO,
+				Vector2(dir_x * mid_dist * 0.45, dir_y * mid_dist),
+				Vector2(dir_x * end_dist * 0.52, dir_y * end_dist + randf_range(-10.0, 10.0))
+			]))
+
+		for i in range(12):
+			var spd: float = randf_range(160.0, 440.0)
+			var ang: float = randf_range(-0.85, 0.85)
+			_shards.append({
+				"pos": Vector2(0.0, randf_range(-34.0, 34.0)),
+				"vel": Vector2(cos(ang) * spd * normal_x, sin(ang) * spd - 90.0),
+				"rot": randf_range(0.0, TAU),
+				"vrot": randf_range(-12.0, 12.0),
+				"size": randf_range(6.0, 13.0),
+				"bright": (i % 2 == 0)
+			})
+
+	func _process(delta: float) -> void:
+		_elapsed += delta
+		if _elapsed >= _duration:
+			queue_free()
+			return
+		for s in _shards:
+			var vel: Vector2 = s["vel"]
+			vel.y += 780.0 * delta
+			s["vel"] = vel
+			s["pos"] = s["pos"] + vel * delta
+			s["rot"] = float(s["rot"]) + float(s["vrot"]) * delta
+		queue_redraw()
+
+	func _draw() -> void:
+		var t: float = clampf(_elapsed / _duration, 0.0, 1.0)
+		var alpha: float = clampf(1.0 - pow(t, 1.4), 0.0, 1.0)
+
+		# 空气墙撞击光缝
+		draw_line(Vector2(0.0, -78.0), Vector2(0.0, 78.0), Color(1.0, 1.0, 1.0, alpha * 0.85), 4.0 * (1.0 - t * 0.6))
+		for pts in _cracks:
+			draw_polyline(pts, Color(accent_color.r, accent_color.g, accent_color.b, alpha * 0.92), 3.0, true)
+			draw_polyline(pts, Color(1.0, 1.0, 1.0, alpha * 0.65), 1.3, true)
+
+		# 飞溅低多边形菱形碎片
+		for s in _shards:
+			var p: Vector2 = s["pos"]
+			var r: float = float(s["rot"])
+			var sz: float = float(s["size"]) * (1.0 - t * 0.35)
+			var poly := PackedVector2Array([
+				p + Vector2(cos(r), sin(r)) * sz,
+				p + Vector2(cos(r + 1.57), sin(r + 1.57)) * sz * 0.45,
+				p + Vector2(cos(r + PI), sin(r + PI)) * sz * 0.85,
+				p + Vector2(cos(r - 1.57), sin(r - 1.57)) * sz * 0.45
+			])
+			var col: Color = Color(0.88, 0.97, 1.0, alpha) if bool(s["bright"]) else Color(accent_color.r, accent_color.g, accent_color.b, alpha * 0.9)
+			draw_colored_polygon(poly, col)

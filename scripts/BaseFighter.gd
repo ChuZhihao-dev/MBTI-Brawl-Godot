@@ -192,6 +192,15 @@ func load_fighter_sprites(fid: String) -> void:
 		var p: String = String(cfg["path"])
 		if ResourceLoader.exists(p):
 			_sheet_textures[state_name] = load(p) as Texture2D
+		elif cfg.has("fallback_path") and ResourceLoader.exists(String(cfg["fallback_path"])):
+			var fb_cfg: Dictionary = cfg.duplicate()
+			fb_cfg["path"] = String(cfg["fallback_path"])
+			fb_cfg["cols"] = int(cfg.get("fallback_cols", cfg["cols"]))
+			fb_cfg["rows"] = int(cfg.get("fallback_rows", cfg["rows"]))
+			fb_cfg["frames"] = int(cfg.get("fallback_frames", cfg["frames"]))
+			fb_cfg["start"] = int(cfg.get("fallback_start", 0))
+			_sheet_configs[state_name] = fb_cfg
+			_sheet_textures[state_name] = load(String(fb_cfg["path"])) as Texture2D
 	_current_anim = ""
 	if _sheet_textures.is_empty():
 		var tex: Texture2D = GameManager.get_portrait_texture(fid)
@@ -893,6 +902,7 @@ func _physics_process(delta: float) -> void:
 		var wb_vfx := BattleVFX.get_current(get_tree())
 		if wb_vfx:
 			var wx: float = 224.0 if global_position.x <= 224.0 else 1576.0
+			wb_vfx.spawn_wall_impact(Vector2(wx, global_position.y - 48.0), signf(velocity.x), Color("#38bdf8"))
 			wb_vfx.spawn_shockwave_ring(Vector2(wx, global_position.y - 48.0), Color("#38bdf8"), 12.0, 96.0, 0.25, 5.0)
 			wb_vfx.spawn_floating_text(global_position + Vector2(0.0, -108.0), "WALL BOUNCE!", Color("#38bdf8"), 1.15)
 	global_position.x = clampf(global_position.x, 220.0, 1580.0)
@@ -1002,7 +1012,7 @@ func _sync_animation_state() -> void:
 		else:
 			_play_anim("guard")
 	elif action_anim_timer > 0.0 and action_anim_state != "":
-		if action_anim_state == "stance_shift" or (action_anim_state == "ultimate" and fighter_id == "infj"):
+		if action_anim_state == "stance_shift":
 			_play_anim("skill")
 		elif action_anim_state == "ultimate" and not ((anim_player and anim_player.has_animation("ultimate")) or _sheet_textures.has("ultimate")):
 			_play_anim("heavy")
@@ -1377,6 +1387,7 @@ func _trigger_air_slam_impact() -> void:
 	GameManager.trigger_shake(9.5, 0.18, Vector2(0.0, 1.0))
 	var vfx := BattleVFX.get_current(get_tree())
 	if vfx:
+		vfx.spawn_ground_crack(global_position, 118.0, theme_color)
 		vfx.spawn_shockwave_ring(global_position + Vector2(0.0, -6.0), Color("#facc15"), 18.0, 155.0, 0.30, 6.5)
 		vfx.spawn_shockwave_ring(global_position + Vector2(0.0, -6.0), theme_color, 10.0, 110.0, 0.24, 4.5)
 		vfx.spawn_hit_particles(global_position + Vector2(0.0, -12.0), Color("#fde047"), 18, 340.0)
