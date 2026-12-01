@@ -1,8 +1,6 @@
 extends CharacterBody2D
 class_name BaseFighter
 
-enum AttackPriority { BASIC, SKILL, ULTIMATE }
-
 const PaintBlobProjectileScene = preload("res://scripts/PaintBlobProjectile.gd")
 const PaintPuddleHazardScene = preload("res://scripts/PaintPuddleHazard.gd")
 
@@ -80,6 +78,8 @@ var paint_light_fired := false
 var isfp_heavy_active: bool = false
 var isfp_skill1_active: bool = false
 var isfp_skill1_projectile_spawned: bool = false
+var _isfp_prev_facing: int = 1
+var _isfp_turn_grace_timer: float = 0.0
 var paint_slow_timer: float = 0.0
 var paint_slow_mult: float = 1.0
 var paint_slip_timer: float = 0.0
@@ -112,7 +112,7 @@ var _last_charge_level: int = 1
 var current_attack_damage: int = 10
 var current_attack_knockback: Vector2 = Vector2.ZERO
 var current_attack_is_ult: bool = false
-var current_attack_priority := AttackPriority.BASIC
+
 var _melee_contacts: Dictionary = {}
 var hitbox_active_timer: float = 0.0
 
@@ -236,6 +236,7 @@ func get_active_buff_status() -> String:
 func reset_for_new_round(spawn_pos: Vector2, keep_ep_ratio: float = 0.3) -> void:
 	if paint_counter != null:
 		paint_counter.finish()
+		paint_counter.clear_afterimage()
 	paint_counter_knockback = false
 	if paint_ultimate != null:
 		paint_ultimate.finish()
@@ -494,19 +495,6 @@ func _get_effective_move_speed() -> float:
 func _get_attack_speed_mult() -> float:
 	return 1.0
 
-func get_action_armor() -> int:
-	if is_ko or battle_locked or hitstun_timer > 0.0 or shield_broken_timer > 0.0 or dash_timer > 0.0:
-		return AttackPriority.BASIC
-	if paint_ultimate != null and paint_ultimate.active:
-		return AttackPriority.ULTIMATE
-	if action_anim_timer > 0.0 and action_anim_state == "ultimate":
-		return AttackPriority.ULTIMATE
-	if charging_slot != "" or (paint_counter != null and paint_counter.active):
-		return AttackPriority.SKILL
-	if action_anim_timer > 0.0 and action_anim_state in ["skill", "skill1", "aura_buff", "triple_wave", "stance_shift"]:
-		return AttackPriority.SKILL
-	return AttackPriority.BASIC
-
 func _get_melee_range_bonus() -> float:
 	return 0.0
 
@@ -549,6 +537,7 @@ func _physics_process(delta: float) -> void:
 	skill2_cd = maxf(0.0, skill2_cd - delta)
 	action_anim_timer = maxf(0.0, action_anim_timer - delta)
 	skill1_buffer_timer = maxf(0.0, skill1_buffer_timer - delta)
+	_isfp_turn_grace_timer = maxf(0.0, _isfp_turn_grace_timer - delta)
 	if paint_slow_timer > 0.0:
 		paint_slow_timer = maxf(0.0, paint_slow_timer - delta)
 		if paint_slow_timer <= 0.0:
@@ -689,7 +678,24 @@ func _physics_process(delta: float) -> void:
 				queue_redraw()
 				return
 		elif can_act and bool(inp["skill2_just"]) and skill2_cd <= 0.0 and dash_timer <= 0.0 and charging_slot == "" and (action_anim_timer <= 0.0 or can_cancel_attack):
-			paint_counter.start()
+			if guard_held:
+				paint_counter.start_parry()
+			elif up_held:
+				jump_buffer_timer = 0.0
+				paint_counter.start_up_dash()
+			elif horiz != 0.0:
+				var h_dir := int(signf(horiz))
+				if _isfp_turn_grace_timer > 0.0 and h_dir != _isfp_prev_facing:
+					facing = _isfp_prev_facing
+					_update_facing_visual()
+					_isfp_turn_grace_timer = 0.0
+					paint_counter.start_backstep()
+				elif h_dir == facing:
+					paint_counter.start_inspiration_dash()
+				else:
+					paint_counter.start_backstep()
+			else:
+				paint_counter.start_instant_counter()
 			paint_counter.tick(delta, inp)
 			queue_redraw()
 			return
@@ -744,7 +750,7 @@ func _physics_process(delta: float) -> void:
 			global_position.y += 8.0
 			jump_buffer_timer = 0.0
 		else:
-			guarding = is_on_floor() and guard_held and dash_timer <= 0.0 and shield_hp > 0.0 and shield_broken_timer <= 0.0 and get_action_armor() == AttackPriority.BASIC
+			guarding = is_on_floor() and guard_held and dash_timer <= 0.0 and shield_hp > 0.0 and shield_broken_timer <= 0.0
 
 		# 2.5 空中快速下落（Fast-Fall）与空中下砸（Down-Slam：空中 S/↓ + 重击）
 		if not is_on_floor() and charging_slot == "" and dash_timer <= 0.0:
@@ -812,8 +818,12 @@ func _physics_process(delta: float) -> void:
 			var can_move_facing: bool = action_anim_timer <= 0.0 or in_light_startup or in_heavy_startup or in_skill1_startup
 			if horiz != 0.0:
 				if can_move_facing:
-					facing = int(signf(horiz))
-					_update_facing_visual()
+					var new_facing: int = int(signf(horiz))
+					if new_facing != facing:
+						_isfp_prev_facing = facing
+						_isfp_turn_grace_timer = 0.16
+						facing = new_facing
+						_update_facing_visual()
 				if action_anim_timer <= 0.0:
 					velocity.x = horiz * eff_speed
 				elif in_light_startup or in_heavy_startup or in_skill1_startup:
@@ -1012,7 +1022,7 @@ func _sync_animation_state() -> void:
 		else:
 			_play_anim("guard")
 	elif action_anim_timer > 0.0 and action_anim_state != "":
-		if action_anim_state == "stance_shift":
+		if action_anim_state == "stance_shift" or (action_anim_state == "ultimate" and fighter_id == "infj" and not _sheet_textures.has("ultimate")):
 			_play_anim("skill")
 		elif action_anim_state == "ultimate" and not ((anim_player and anim_player.has_animation("ultimate")) or _sheet_textures.has("ultimate")):
 			_play_anim("heavy")
@@ -1151,15 +1161,20 @@ func _check_isfp_heavy_hitbox() -> void:
 		can_cancel_attack = true
 		can_hit_cancel = true
 
-func _check_isfp_attack_box(local_box: Rect2, damage: int, knockback: Vector2, priority: int = AttackPriority.BASIC) -> bool:
+func _check_isfp_attack_box(local_box: Rect2, damage: int, knockback: Vector2) -> bool:
 	if facing < 0:
 		local_box.position.x = -local_box.end.x
 	var attack_box := Rect2(global_position + local_box.position, local_box.size)
-	for node in get_tree().get_nodes_in_group("fighters"):
+	var fighters := get_tree().get_nodes_in_group("fighters")
+	for node in fighters:
+		var opponent := node as BaseFighter
+		if opponent != null and opponent != self and opponent.paint_counter != null:
+			opponent.paint_counter.check_afterimage_attack(self, attack_box)
+	for node in fighters:
 		var target := node as BaseFighter
 		if target == null or target == self or target.is_ko or target.hp <= 0:
 			continue
-		if target.invincible_timer > 0.0 or target.is_isfp_ultimate_invulnerable():
+		if target.invincible_timer > 0.0:
 			continue
 		var hurtbox := target.get_node("Hurtbox/CollisionShape2D") as CollisionShape2D
 		var shape := hurtbox.shape as RectangleShape2D
@@ -1167,7 +1182,7 @@ func _check_isfp_attack_box(local_box: Rect2, damage: int, knockback: Vector2, p
 			continue
 		var bounds := hurtbox.global_transform * Rect2(-shape.size * 0.5, shape.size)
 		if attack_box.intersects(bounds):
-			target.take_damage(damage, knockback, self, false, priority)
+			target.take_damage(damage, knockback, self, false)
 			return true
 	return false
 
@@ -1186,7 +1201,7 @@ func _process_charge_skill(delta: float, can_act: bool, horiz: float, guard_held
 
 	if charging_slot != "":
 		var held: bool = bool(inp["skill1_held"]) if charging_slot == "skill1" else bool(inp["skill2_held"])
-		if aim != "":
+		if aim != "" and not (fighter_id == "isfp" and charging_slot == "skill1"):
 			charge_dir = aim
 		charge_elapsed = minf(1.05, charge_elapsed + delta)
 		charge_level = 3 if charge_elapsed >= 0.95 else (2 if charge_elapsed >= 0.42 else 1)
@@ -1208,6 +1223,7 @@ func _process_charge_skill(delta: float, can_act: bool, horiz: float, guard_held
 			var slot := charging_slot
 			var lv := charge_level
 			var d := charge_dir
+			_pending_isfp_skill1_charge_time = charge_elapsed
 			charging_slot = ""
 			_charge_particles.clear()
 			on_charge_skill_release(slot, lv, d)
@@ -1222,11 +1238,24 @@ func _process_charge_skill(delta: float, can_act: bool, horiz: float, guard_held
 	var trigger_skill1: bool = (bool(inp["skill1_just"]) or skill1_buffer_timer > 0.0) and skill1_cd <= 0.0
 	if trigger_skill1:
 		skill1_buffer_timer = 0.0
+		if fighter_id == "isfp":
+			if horiz != 0.0 and not up_held and not guard_held:
+				var h_dir := int(signf(horiz))
+				if _isfp_turn_grace_timer > 0.0 and h_dir != _isfp_prev_facing:
+					facing = _isfp_prev_facing
+					_update_facing_visual()
+					_isfp_turn_grace_timer = 0.0
+					aim = "back"
+			if aim != "":
+				_perform_isfp_dir_skill1(aim)
+				if practice_skip_skill_cooldowns:
+					skill1_cd = 0.0
+				return true
 		charging_slot = "skill1"
 		charge_elapsed = 0.0
 		charge_level = 1
 		_last_charge_level = 1
-		charge_dir = aim if aim != "" else "neutral"
+		charge_dir = "neutral" if fighter_id == "isfp" else (aim if aim != "" else "neutral")
 		AudioManager.play_sfx("charge_1", -7.0)
 		return true
 	if paint_counter == null and bool(inp["skill2_just"]) and skill2_cd <= 0.0:
@@ -1261,7 +1290,6 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 		if grp == "NT" or grp == "NF":
 			var orb := MysticOrbProjectile.new()
 			orb.owner_fighter = self
-			orb.attack_priority = AttackPriority.SKILL
 			orb.global_position = global_position + Vector2(facing * 36.0, -54.0)
 			var ang: float = deg_to_rad(-24.0) if dir == "up" else (deg_to_rad(14.0) if dir == "down" else 0.0)
 			var spd: float = 580.0 + level * 70.0
@@ -1275,7 +1303,7 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 		else:
 			velocity.x = facing * (340.0 + level * 70.0)
 			spawn_slash_arc(-110.0, 60.0, 118.0 + level * 12.0, theme_color.lightened(0.2), 0.22)
-			_perform_melee(8 + level * 4, Vector2(facing * (260.0 + level * 75.0), -260.0 if dir == "down" else -160.0), level >= 2, -1.0, false, AttackPriority.SKILL)
+			_perform_melee(8 + level * 4, Vector2(facing * (260.0 + level * 75.0), -260.0 if dir == "down" else -160.0), level >= 2)
 	else:
 		skill2_cd = 6.0
 		action_anim_state = "skill"
@@ -1287,17 +1315,13 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 			vfx.spawn_shockwave_ring(global_position + Vector2(0.0, -48.0), theme_color, 16.0, 118.0, 0.3, 5.0)
 			vfx.spawn_floating_text(global_position + Vector2(0.0, -108.0), "性格共鸣 +%d EP" % int(10 * level), Color("#38bdf8"), 1.0)
 		if level >= 2:
-			_perform_melee(8 + level * 3, Vector2(facing * 380.0, -220.0), true, -1.0, false, AttackPriority.SKILL)
-
-func is_isfp_ultimate_invulnerable() -> bool:
-	return paint_ultimate != null and paint_ultimate.active and paint_ultimate.frame <= 4
+			_perform_melee(8 + level * 3, Vector2(facing * 380.0, -220.0), true)
 
 func on_ultimate_cast() -> void:
 	if paint_ultimate != null:
 		paint_ultimate.start()
 		return
 	AudioManager.play_sfx("ult_cast", -1.5)
-	invincible_timer = 0.65
 	action_anim_state = "ultimate"
 	action_anim_timer = 0.55
 	_play_anim("heavy", true)
@@ -1308,9 +1332,8 @@ func on_ultimate_cast() -> void:
 	GameManager.trigger_hitstop(0.18)
 	_perform_melee(26, Vector2(facing * 520.0, -320.0), true, 175.0, true)
 
-func _perform_melee(damage: int, knockback: Vector2, is_heavy: bool, custom_range: float = -1.0, is_ultimate: bool = false, priority: int = AttackPriority.BASIC) -> bool:
+func _perform_melee(damage: int, knockback: Vector2, is_heavy: bool, custom_range: float = -1.0, is_ultimate: bool = false) -> bool:
 	_melee_contacts.clear()
-	current_attack_priority = priority
 	current_attack_damage = damage
 	current_attack_knockback = knockback
 	current_attack_is_ult = is_ultimate
@@ -1344,7 +1367,7 @@ func _perform_melee(damage: int, knockback: Vector2, is_heavy: bool, custom_rang
 		var diff: Vector2 = target.global_position - global_position
 		if (int(signf(diff.x)) == facing or absf(diff.x) < 28.0) and absf(diff.x) < reach and absf(diff.y) < 92.0:
 			_melee_contacts[target.get_instance_id()] = true
-			target.take_damage(damage, knockback, self, is_ultimate, priority)
+			target.take_damage(damage, knockback, self, is_ultimate)
 			hit_any = true
 	return hit_any
 
@@ -1403,16 +1426,14 @@ func _trigger_air_slam_impact() -> void:
 			var push_x: float = signf(diff.x) if absf(diff.x) > 4.0 else float(facing)
 			target.take_damage(14, Vector2(push_x * 340.0, -390.0), self, false)
 
-func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ultimate: bool = false, priority: int = AttackPriority.BASIC) -> bool:
-	if is_ko or hp <= 0 or invincible_timer > 0.0 or is_isfp_ultimate_invulnerable():
+func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ultimate: bool = false) -> bool:
+	if is_ko or hp <= 0 or invincible_timer > 0.0:
 		return false
 	if amount > 0 and paint_counter != null and paint_counter.absorb(attacker):
 		return false
 	var counter_hit: bool = is_instance_valid(attacker) and attacker.paint_counter != null and attacker.paint_counter.applying_pulse
 	var counter_finisher: bool = counter_hit and attacker.paint_counter.finishing_pulse
 	var paint_combo: bool = is_ultimate and is_instance_valid(attacker) and isfp_ultimate_owner == attacker
-	var incoming_priority: int = AttackPriority.ULTIMATE if is_ultimate else priority
-	var armor := get_action_armor()
 	var eff_amount: int = amount
 	var eff_kb: Vector2 = knockback
 	var vfx := BattleVFX.get_current(get_tree())
@@ -1420,7 +1441,7 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 	var from_front: bool = attacker == null or int(signf(attacker.global_position.x - global_position.x)) == facing
 
 	# 完美格挡（Perfect Parry）：按下防御瞬间 0.14 秒内受击 -> 0 伤 + 18 EP + 恢复护盾 + 弹反对手！
-	if guarding and armor == AttackPriority.BASIC and from_front and not is_ultimate and parry_window_timer > 0.0:
+	if guarding and from_front and not is_ultimate and parry_window_timer > 0.0:
 		parry_window_timer = 0.0
 		ep = minf(100.0, ep + 18.0)
 		shield_hp = minf(100.0, shield_hp + 20.0)
@@ -1428,7 +1449,7 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 		_play_paint_guard_impact()
 		GameManager.record_stat(player_index, "parries", 1)
 		AudioManager.play_sfx("parry", -1.5)
-		if attacker and attacker.get_action_armor() == AttackPriority.BASIC:
+		if attacker:
 			attacker.velocity = Vector2(-signf(eff_kb.x) * 320.0, -140.0)
 			attacker.hitstun_timer = maxf(attacker.hitstun_timer, 0.26)
 		if vfx:
@@ -1438,7 +1459,7 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 		GameManager.trigger_shake(7.0, 0.14, Vector2(signf(eff_kb.x), 0.0))
 		return false
 
-	if guarding and armor == AttackPriority.BASIC and from_front and not is_ultimate:
+	if guarding and from_front and not is_ultimate:
 		var chip: int = maxi(1, int(round(eff_amount * 0.3)))
 		hp = maxi(0, hp - chip)
 		shield_hp = maxf(0.0, shield_hp - float(eff_amount) * 2.2)
@@ -1480,10 +1501,6 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 		attacker.ep = minf(100.0, attacker.ep + scaled_amount * (0.0 if is_ultimate else 1.1))
 		attacker.register_combo_hit(actual_damage if attacker.practice_full_energy else scaled_amount)
 		GameManager.record_stat(attacker.player_index, "damage", scaled_amount)
-	if incoming_priority < armor:
-		if hp <= 0:
-			_trigger_ko(attacker, is_ultimate)
-		return false
 	_interrupt_move_on_hit()
 	velocity = Vector2(eff_kb.x * pushback_mult, eff_kb.y)
 	# 受击硬直：轻击 10-12 帧（约 0.18s-0.20s）；重击沉稳 14-15 帧（0.24s）；奥义 0.28s
@@ -1509,8 +1526,6 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 		if hp <= 0:
 			attacker.paint_ultimate.pending_ko = self
 		return true
-	if paint_ultimate != null and paint_ultimate.active:
-		paint_ultimate.finish()
 	# 顿帧（Hitstop）：轻击 2-3 帧（0.05s）；重击分层 5 帧（0.083s）；大招 0.11s
 	var inspiration_hit := is_instance_valid(attacker) and attacker.action_anim_state == "inspiration_dash"
 	GameManager.trigger_hitstop(7.0 / 60.0 if inspiration_hit else (0.11 if is_ultimate else (0.083 if is_heavy else 0.05)))
@@ -1524,6 +1539,8 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 	return true
 
 func _interrupt_move_on_hit() -> void:
+	if paint_ultimate != null and paint_ultimate.active:
+		paint_ultimate.finish()
 	charging_slot = ""
 	_charge_particles.clear()
 	if paint_counter != null and paint_counter.active:
@@ -1618,15 +1635,16 @@ func _on_hitbox_area_entered(area: Area2D) -> void:
 		can_hit_cancel = true
 		light_attack_hit_registered = true
 		heavy_attack_hit_registered = true
-		target.take_damage(current_attack_damage, current_attack_knockback, self, current_attack_is_ult, current_attack_priority)
+		target.take_damage(current_attack_damage, current_attack_knockback, self, current_attack_is_ult)
 		if hitbox_col:
 			hitbox_col.set_deferred("disabled", true)
 
 var _pending_isfp_skill1_level: int = 1
 var _pending_isfp_skill1_dir: String = "neutral"
+var _pending_isfp_skill1_charge_time: float = 0.0
 
 func _perform_isfp_skill1(level: int, dir: String, from_charge: bool = false) -> void:
-	skill1_cd = 4.8 # 4.5-5.5 秒独立冷却时间
+	skill1_cd = 0.0 if practice_skip_skill_cooldowns else 1.0
 	action_anim_state = "skill1"
 	isfp_skill1_active = true
 	isfp_skill1_projectile_spawned = false
@@ -1644,6 +1662,7 @@ func _perform_isfp_skill1(level: int, dir: String, from_charge: bool = false) ->
 		# 松手即出手：立即生成第 5 帧投射物
 		_spawn_isfp_paint_blob()
 	else:
+		_pending_isfp_skill1_charge_time = 0.0
 		action_anim_timer = 0.20 # 完整 12 帧时间轴
 		# 第 1-2 帧微弱惯性滑步，不锁死朝向
 		isfp_startup_step_timer = 0.034
@@ -1653,6 +1672,131 @@ func _perform_isfp_skill1(level: int, dir: String, from_charge: bool = false) ->
 		trigger_squash(0.92, 1.08)
 
 	AudioManager.play_sfx("swing_light", -5.0, 1.1)
+
+func _perform_isfp_dir_skill1(dir: String) -> void:
+	skill1_cd = 0.0 if practice_skip_skill_cooldowns else 1.0
+	guarding = false
+	can_cancel_attack = false
+	isfp_skill1_active = false
+	var vfx := BattleVFX.get_current(get_tree())
+	var tip_pos: Vector2 = global_position + Vector2(facing * 52.0, -56.0)
+	match dir:
+		"back":
+			# 反向 + U：原地生成颜料滩并向后撤一步
+			_spawn_isfp_puddle_at(global_position, false)
+			action_anim_state = "skill"
+			action_anim_timer = 0.22
+			velocity.x = -float(facing) * 460.0
+			_play_anim("dash", true)
+			trigger_squash(1.16, 0.86)
+			if vfx:
+				vfx.spawn_paint_hit_sparks(global_position + Vector2(0.0, -14.0), false)
+			AudioManager.play_sfx("dash", -4.0, 1.12)
+		"forward":
+			# 正向 + U：飞彩横扫，快速水平低空颜料波
+			action_anim_state = "skill"
+			action_anim_timer = 0.24
+			velocity.x = float(facing) * 260.0
+			_play_anim("light", true)
+			trigger_squash(0.90, 1.10)
+			spawn_slash_arc(-45.0, 45.0, 115.0, Color("#f59e0b"), 0.18)
+			if vfx:
+				vfx.spawn_brush_tip_splatter(tip_pos, facing)
+			var blob := PaintBlobProjectileScene.new()
+			blob.owner_fighter = self
+			blob.global_position = tip_pos
+			blob.charge_level = 2
+			blob.dir_param = "forward_wave"
+			blob.gravity_accel = 180.0
+			blob.velocity = Vector2(float(facing) * 720.0, -25.0)
+			blob.damage = 11
+			_add_isfp_projectile(blob)
+			AudioManager.play_sfx("swing_heavy", -4.0, 1.18)
+		"up":
+			# W + U：灵感喷泉，原地挥手向对空扇形散射 5 颗颜料弹（不跳跃）
+			jump_buffer_timer = 0.0
+			if jump_startup_timer > 0.0:
+				jump_startup_timer = 0.0
+				velocity.y = maxf(0.0, velocity.y)
+			action_anim_state = "skill"
+			action_anim_timer = 0.24
+			_play_anim("skill1", true)
+			trigger_squash(0.92, 1.08)
+			spawn_slash_arc(-135.0, -25.0, 115.0, Color("#06b6d4"), 0.20)
+			if vfx:
+				vfx.spawn_brush_tip_splatter(global_position + Vector2(facing * 24.0, -86.0), facing)
+			var spread: Array[Vector2] = [
+				Vector2(-80.0, -500.0),
+				Vector2(40.0, -560.0),
+				Vector2(150.0, -580.0),
+				Vector2(260.0, -540.0),
+				Vector2(360.0, -480.0)
+			]
+			for vel in spread:
+				var blob := PaintBlobProjectileScene.new()
+				blob.owner_fighter = self
+				blob.global_position = global_position + Vector2(facing * 24.0, -86.0)
+				blob.charge_level = 1
+				blob.dir_param = "up_fountain"
+				blob.velocity = Vector2(float(facing) * vel.x, vel.y)
+				blob.damage = 5
+				_add_isfp_projectile(blob)
+			AudioManager.play_sfx("swing_light", -3.0, 1.25)
+		"down":
+			# S + U：重彩砸地，近身震荡并铺开强化颜料滩
+			action_anim_state = "skill"
+			action_anim_timer = 0.28
+			_play_anim("heavy", true)
+			trigger_squash(1.24, 0.78)
+			var slam_pos := global_position
+			_spawn_isfp_puddle_at(slam_pos, true)
+			if vfx:
+				vfx.spawn_paint_hit_sparks(slam_pos + Vector2(0.0, -16.0), true)
+				vfx.spawn_shockwave_ring(slam_pos + Vector2(0.0, -8.0), Color("#ec4899"), 12.0, 110.0, 0.20, 4.0)
+			for node in get_tree().get_nodes_in_group("fighters"):
+				var target := node as BaseFighter
+				if target == null or target == self or target.is_ko or target.battle_locked:
+					continue
+				if target.global_position.distance_to(slam_pos) <= 110.0:
+					var side := signf(target.global_position.x - slam_pos.x)
+					if absf(side) < 0.01:
+						side = float(facing)
+					target.take_damage(10, Vector2(side * 280.0, -220.0), self, false)
+			AudioManager.play_sfx("air_slam", -3.0, 1.08)
+
+func _add_isfp_projectile(blob: Node) -> void:
+	var p := get_parent()
+	if p:
+		p.add_child(blob)
+	elif is_inside_tree():
+		get_tree().root.add_child(blob)
+
+func _spawn_isfp_puddle_at(pos: Vector2, enhanced: bool) -> void:
+	var existing := get_tree().get_nodes_in_group("paint_puddles")
+	if existing.size() >= 2:
+		var oldest: Node = existing[0]
+		if is_instance_valid(oldest):
+			oldest.queue_free()
+	var land_y: float = PaintBlobProjectileScene.STAGE_GROUND_Y
+	for plat in PaintBlobProjectileScene.PLATFORMS:
+		var py: float = float(plat["top"])
+		var h_w: float = float(plat["half_w"])
+		var px: float = float(plat["center_x"])
+		if pos.y <= py + 18.0 and absf(pos.x - px) <= h_w:
+			land_y = py
+			break
+	var puddle := PaintPuddleHazardScene.new()
+	puddle.owner_fighter = self
+	puddle.global_position = Vector2(clampf(pos.x, 220.0, 1580.0), land_y)
+	puddle.is_temp = false
+	if enhanced:
+		puddle.lifetime = 5.0
+		puddle.base_radius_x = 105.0
+	var p := get_parent()
+	if p:
+		p.add_child(puddle)
+	elif is_inside_tree():
+		get_tree().root.add_child(puddle)
 
 func _spawn_isfp_paint_blob() -> void:
 	if isfp_skill1_projectile_spawned:
@@ -1667,39 +1811,21 @@ func _spawn_isfp_paint_blob() -> void:
 	if vfx:
 		vfx.spawn_brush_tip_splatter(tip_pos, facing)
 
-	# 生成抛物线彩色颜料块
+	# 生成抛物线彩色颜料块：远近仅由蓄力时间长短控制，不再受左右方向键影响
+	var charge_progress: float = clampf(_pending_isfp_skill1_charge_time / 0.95, 0.0, 1.0)
 	var blob := PaintBlobProjectileScene.new()
 	blob.owner_fighter = self
 	blob.global_position = tip_pos
 	blob.charge_level = _pending_isfp_skill1_level
-	blob.dir_param = _pending_isfp_skill1_dir
+	blob.charge_elapsed = _pending_isfp_skill1_charge_time
+	blob.dir_param = "neutral"
 
-	# 速度与方向派生配置（水平速度 vx 约 380-440，垂直初速度 vy 约 -260 ~ -320，重力 g 约 1100-1300）
-	var base_vx: float = 410.0 + float(_pending_isfp_skill1_level - 1) * 60.0
-	var base_vy: float = -290.0 - float(_pending_isfp_skill1_level - 1) * 35.0
-
-	if _pending_isfp_skill1_dir == "back":
-		# 按住反向：近身脚下近抛（防贴脸突进）
-		base_vx = 160.0
-		base_vy = -340.0
-	elif _pending_isfp_skill1_dir == "forward":
-		# 按住正向：低弧度远抛（中远距离骚扰）
-		base_vx = 520.0 + float(_pending_isfp_skill1_level - 1) * 70.0
-		base_vy = -190.0
-	elif _pending_isfp_skill1_dir == "up":
-		base_vx = 280.0
-		base_vy = -420.0
-	elif _pending_isfp_skill1_dir == "down":
-		base_vx = 240.0
-		base_vy = -140.0
+	var base_vx: float = lerpf(310.0, 640.0, charge_progress)
+	var base_vy: float = lerpf(-250.0, -345.0, charge_progress)
 
 	blob.velocity = Vector2(facing * base_vx, base_vy)
 	blob.damage = 9 + (_pending_isfp_skill1_level - 1) * 3
-	var p := get_parent()
-	if p:
-		p.add_child(blob)
-	elif is_inside_tree():
-		get_tree().root.add_child(blob)
+	_add_isfp_projectile(blob)
 
 func trigger_paint_slip(duration: float, slip_direction: float) -> void:
 	paint_slip_timer = duration

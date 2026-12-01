@@ -320,7 +320,6 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 			var decoy := INFJPrismConstruct.new()
 			decoy.kind = INFJPrismConstruct.Kind.DECOY_ILLUSION
 			decoy.owner_fighter = self
-			decoy.attack_priority = AttackPriority.SKILL
 			decoy.global_position = old_pos
 			decoy.damage = 9 + level * 2
 			decoy.facing_dir = facing
@@ -330,7 +329,6 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 
 			global_position.y = maxf(190.0, global_position.y - 135.0)
 			velocity = Vector2(facing * 120.0, -180.0)
-			invincible_timer = maxf(invincible_timer, 0.18)
 			AudioManager.play_sfx("dash", -3.0, 1.22)
 			if vfx:
 				vfx.spawn_shockwave_ring(global_position + Vector2(0.0, -48.0), _get_stance_color(), 10.0, 72.0, 0.22, 4.0)
@@ -341,7 +339,6 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 			var trap := INFJPrismConstruct.new()
 			trap.kind = INFJPrismConstruct.Kind.PRISM_TRAP
 			trap.owner_fighter = self
-			trap.attack_priority = AttackPriority.SKILL
 			trap.global_position = Vector2(clampf(global_position.x + facing * (64.0 + level * 24.0), 240.0, 1560.0), global_position.y)
 			trap.damage = 8 + level * 3
 			trap.tint_color = _get_stance_color()
@@ -357,7 +354,6 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 			var decoy2 := INFJPrismConstruct.new()
 			decoy2.kind = INFJPrismConstruct.Kind.DECOY_ILLUSION
 			decoy2.owner_fighter = self
-			decoy2.attack_priority = AttackPriority.SKILL
 			decoy2.global_position = old_pos2
 			decoy2.damage = 8 + level * 2
 			decoy2.facing_dir = facing
@@ -367,7 +363,6 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 			get_parent().add_child(decoy2)
 
 			global_position.x = clampf(global_position.x - facing * 125.0, 220.0, 1580.0)
-			invincible_timer = maxf(invincible_timer, 0.18)
 			AudioManager.play_sfx("dash", -3.5, 1.15)
 			if vfx:
 				vfx.spawn_ghost(sprite, _get_stance_color(), 0.26)
@@ -378,7 +373,6 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 			var blade := INFJPrismConstruct.new()
 			blade.kind = INFJPrismConstruct.Kind.BOUNCE_BLADE
 			blade.owner_fighter = self
-			blade.attack_priority = AttackPriority.SKILL
 			blade.global_position = global_position + Vector2(facing * 38.0, -56.0)
 			var spd: float = (620.0 + level * 65.0) * (1.15 if dir == "forward" else 1.0)
 			# 里态默认斜向下发射制造地面折射奇袭；表态平直高速切入
@@ -398,7 +392,6 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 		# 技能 2（I/5）：面具切换 · 表里反转（轻按秒切连段取消，满蓄开启表里双生！）
 		stance = Stance.SHADOW if stance == Stance.SURFACE else Stance.SURFACE
 		theme_color = _get_stance_color()
-		invincible_timer = maxf(invincible_timer, 0.16)
 		basic_cd = 0.0
 		action_anim_timer = 0.16
 		action_anim_state = "stance_shift"
@@ -426,15 +419,23 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 					var push_d: float = signf(target.global_position.x - global_position.x)
 					if push_d == 0.0:
 						push_d = float(facing)
-					target.take_damage(6 + level * 2, Vector2(push_d * 310.0, -210.0), self, false, AttackPriority.SKILL)
+					target.take_damage(6 + level * 2, Vector2(push_d * 310.0, -210.0), self, false)
 
 		if level >= 3:
 			dual_persona_timer = 5.5
 
+var _active_kaleidoscope: INFJPrismConstruct
+
+func _interrupt_move_on_hit() -> void:
+	if action_anim_state == "ultimate" and is_instance_valid(_active_kaleidoscope):
+		_active_kaleidoscope.set_physics_process(false)
+		_active_kaleidoscope.queue_free()
+		_active_kaleidoscope = null
+	super._interrupt_move_on_hit()
+
 func on_ultimate_cast() -> void:
 	# 万花筒心域 · Kaleidoscope：全屏领域暗幕 + 12面旋转镜界 + 4道贯穿空间裂痕 + 全屏碎镜坍缩终结
 	AudioManager.play_sfx("ult_cast", -1.0)
-	invincible_timer = 1.15
 	action_anim_state = "ultimate"
 	action_anim_timer = 0.88
 	var ult_anim: String = "ultimate" if _sheet_textures.has("ultimate") else "skill"
@@ -459,6 +460,7 @@ func on_ultimate_cast() -> void:
 	ult.facing_dir = facing
 	ult.tint_color = SURFACE_COLOR
 	ult.secondary_color = SHADOW_COLOR
+	_active_kaleidoscope = ult
 	get_parent().add_child(ult)
 
 func _draw() -> void:

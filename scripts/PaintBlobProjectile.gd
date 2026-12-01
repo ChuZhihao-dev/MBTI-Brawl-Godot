@@ -99,7 +99,7 @@ func _on_hit_target(target: BaseFighter) -> void:
 	var facing_dir: float = signf(velocity.x) if absf(velocity.x) > 10.0 else (1.0 if owner_fighter == null else float(owner_fighter.facing))
 	var kb := Vector2(facing_dir * 180.0, -80.0)
 	
-	var interrupted := target.take_damage(damage, kb, owner_fighter, false, BaseFighter.AttackPriority.SKILL)
+	var interrupted := target.take_damage(damage, kb, owner_fighter, false)
 	if interrupted:
 		target.hitstun_timer = 0.166
 		target.hit_flash_timer = 0.033

@@ -4,8 +4,17 @@ const NO_HIT = preload("res://assets/fighters/isfp/newframes/skill_i_no_hit_12f_
 const ON_HIT = preload("res://assets/fighters/isfp/newframes/skill_i_on_hit_12f_stand_v2.png")
 const IDLE_TRANSITION = preload("res://assets/fighters/isfp/newframes/skill_i_idle_transition_3f_v2.png")
 const LUNGE_SHEET = preload("res://assets/fighters/isfp/newframes/inspiration_dash_sheet_stand_v2.png")
+const BACKSTEP_SHEET = preload("res://assets/fighters/isfp/newframes/skill_i_backstep_sheet_v2.png")
+const AFTERIMAGE = preload("res://assets/fighters/isfp/newframes/skill_i_paint_afterimage_concept.png")
+const UP_DASH_SHEET = preload("res://assets/fighters/isfp/newframes/skill_i_up_slash_sheet.png")
 const CUTOUT = preload("res://shaders/cutout_white.gdshader")
 const LUNGE_TICKS: Array[int] = [3, 3, 3, 4, 4, 5, 4, 4]
+const LUNGE_RELEASE_TICKS: Array[int] = [3, 4, 4, 5, 4, 4]
+const BACKSTEP_TICKS: Array[int] = [2, 2, 3, 3, 3, 3, 2, 2]
+const UP_DASH_TICKS: Array[int] = [4, 3, 4, 4, 4, 7, 4, 4]
+const AFTERIMAGE_LIFETIME := 2.0
+const AFTERIMAGE_TRIGGER_RADIUS := 40.0
+const AFTERIMAGE_BLAST_RADIUS := 78.0
 const STEP := 1.0 / 60.0
 const skill2BranchA_NoHitConfig := {
 	"startup_ticks": [3, 3, 3, 4],
@@ -15,12 +24,13 @@ const skill2BranchA_NoHitConfig := {
 	"slide_speed": 75.0,
 	"cancel_frame": 11,
 	"buffer_ticks": 5,
-	"cooldown": 5.0,
+	"cooldown": 1.0,
 }
 const COUNTER_TICKS: Array[int] = [3, 3, 3, 4, 4, 7]
 const RADIUS := 135.0
 const IDLE_BLEND_TICKS := 4
 const IDLE_TRANSITION_TICKS: Array[int] = [4, 4, 5]
+const LUNGE_MAX_CHARGE := 0.95
 
 @onready var fighter: BaseFighter = get_parent()
 @onready var pose: Sprite2D = $Pose
@@ -28,7 +38,16 @@ const IDLE_TRANSITION_TICKS: Array[int] = [4, 4, 5]
 
 var active := false
 var counter_triggered := false
+var is_instant_counter := false
 var lunge_connected := false
+var lunge_charge_elapsed := 0.0
+var lunge_charge_ratio := 0.0
+var _lunge_particles: Array[Dictionary] = []
+var _lunge_particle_timer := 0.0
+var _up_dash_connected := false
+var _afterimage: Sprite2D
+var _afterimage_time_left := 0.0
+var _afterimage_striker: BaseFighter
 var lunge_material: ShaderMaterial
 var applying_pulse := false
 var finishing_pulse := false
@@ -52,6 +71,9 @@ func _ready() -> void:
 	_add_clip(library, &"recover", NO_HIT, 6, skill2BranchA_NoHitConfig.recovery_ticks)
 	_add_clip(library, &"counter", ON_HIT, 6, COUNTER_TICKS)
 	_add_clip(library, &"inspiration_dash", LUNGE_SHEET, 0, LUNGE_TICKS)
+	_add_clip(library, &"inspiration_dash_release", LUNGE_SHEET, 2, LUNGE_RELEASE_TICKS)
+	_add_clip(library, &"backstep", BACKSTEP_SHEET, 0, BACKSTEP_TICKS)
+	_add_clip(library, &"up_dash", UP_DASH_SHEET, 0, UP_DASH_TICKS)
 	_add_clip(library, &"idle_transition", IDLE_TRANSITION, 0, IDLE_TRANSITION_TICKS)
 	player.add_animation_library(&"", library)
 	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
@@ -74,17 +96,24 @@ func _add_clip(library: AnimationLibrary, clip: StringName, sheet: Texture2D, fi
 		animation.loop_mode = Animation.LOOP_LINEAR
 	library.add_animation(clip, animation)
 
-func start() -> void:
+func _reset_common_state() -> void:
 	active = true
 	connected = false
 	counter_triggered = false
+	is_instant_counter = false
 	lunge_connected = false
+	lunge_charge_elapsed = 0.0
+	lunge_charge_ratio = 0.0
+	_lunge_particles.clear()
+	_lunge_particle_timer = 0.0
+	_up_dash_connected = false
 	absorbed_attacker = null
 	buffer_ticks = 0
 	last_pulse_frame = 0
 	elapsed_ticks = 0.0
 	idle_blend_tick = 0
 	pose.self_modulate.a = 1.0
+	pose.show_behind_parent = false
 	fighter.charging_slot = ""
 	fighter.guarding = false
 	fighter.attack_buffer_timer = 0.0
@@ -96,22 +125,143 @@ func start() -> void:
 	fighter.hitbox_active_timer = 0.0
 	fighter.hitbox_col.set_deferred("disabled", true)
 	pose.flip_h = fighter.facing < 0
+
+func start() -> void:
+	start_parry()
+
+func start_parry() -> void:
+	_reset_common_state()
 	fighter.sprite.hide()
 	pose.show()
 	_play(&"startup")
 
+func start_instant_counter() -> void:
+	_reset_common_state()
+	is_instant_counter = true
+	counter_triggered = true
+	fighter.sprite.hide()
+	pose.show()
+	_play(&"counter")
+	AudioManager.play_sfx("parry", -4.5, 1.15)
+
+func start_inspiration_dash() -> void:
+	_reset_common_state()
+	fighter.action_anim_state = "inspiration_dash"
+	fighter.sprite.hide()
+	pose.show()
+	pose.show_behind_parent = true
+	phase = &"inspiration_dash_charge"
+	ticks = 0
+	player.stop()
+	pose.texture = LUNGE_SHEET
+	pose.hframes = 4
+	pose.vframes = 2
+	pose.frame = 1
+	pose.material = lunge_material
+	_align_pose(326.0, 166.0)
+	frame = 2
+	AudioManager.play_sfx("charge_1", -7.0)
+	queue_redraw()
+
+func start_backstep() -> void:
+	_reset_common_state()
+	fighter.action_anim_state = "skill2"
+	fighter.sprite.hide()
+	pose.show()
+	_play(&"backstep")
+	fighter.invincible_timer = maxf(fighter.invincible_timer, 0.18)
+	AudioManager.play_sfx("dash", -4.0, 1.15)
+	_spawn_afterimage()
+
+func _spawn_afterimage() -> void:
+	clear_afterimage()
+	_afterimage = Sprite2D.new()
+	_afterimage.texture = AFTERIMAGE
+	_afterimage.top_level = true
+	_afterimage.flip_h = fighter.facing < 0
+	_afterimage.z_index = fighter.z_index
+	_afterimage.modulate.a = 0.85
+	_afterimage.scale = Vector2.ONE * (fighter.target_sprite_height / 1080.0)
+	add_child(_afterimage)
+	_afterimage.global_position = fighter.global_position + Vector2(0.0, -fighter.target_sprite_height * 0.5)
+	_afterimage_time_left = AFTERIMAGE_LIFETIME
+
+func clear_afterimage() -> void:
+	if is_instance_valid(_afterimage):
+		_afterimage.hide()
+		_afterimage.queue_free()
+	_afterimage = null
+	_afterimage_striker = null
+
+func check_afterimage_attack(attacker: BaseFighter, attack_box: Rect2) -> void:
+	if not is_instance_valid(_afterimage) or attacker == fighter:
+		return
+	var bounds := Rect2(_afterimage.global_position - Vector2(22.0, 37.0), Vector2(44.0, 74.0))
+	if attack_box.intersects(bounds):
+		_afterimage_striker = attacker
+
+func _physics_process(delta: float) -> void:
+	if not is_instance_valid(_afterimage):
+		return
+	if fighter.is_ko or fighter.battle_locked:
+		clear_afterimage()
+		return
+	_afterimage_time_left -= delta
+	if _afterimage_time_left <= 0.0:
+		clear_afterimage()
+		return
+	var center := _afterimage.global_position
+	_afterimage.modulate.a = 0.85 * clampf(_afterimage_time_left / 0.22, 0.0, 1.0)
+	for node in get_tree().get_nodes_in_group("fighters"):
+		var target := node as BaseFighter
+		if target == null or target == fighter or target.is_ko or target.battle_locked:
+			continue
+		if target.hitbox_active_timer > 0.0 and not target.hitbox_col.disabled and target.hitbox_shape != null:
+			var half_size := target.hitbox_shape.size * 0.5
+			check_afterimage_attack(target, target.hitbox_col.global_transform * Rect2(-half_size, half_size * 2.0))
+		var target_center := target.global_position + Vector2(0.0, -target.target_sprite_height * 0.5)
+		var distance := target_center.distance_to(center)
+		if target == _afterimage_striker or distance <= AFTERIMAGE_TRIGGER_RADIUS:
+			_burst_afterimage(target, center, distance <= AFTERIMAGE_BLAST_RADIUS)
+			return
+	_afterimage_striker = null
+
+func _burst_afterimage(target: BaseFighter, center: Vector2, in_range: bool) -> void:
+	clear_afterimage()
+	var vfx := BattleVFX.get_current(get_tree())
+	if vfx:
+		vfx.spawn_paint_hit_sparks(center, false)
+		vfx.spawn_shockwave_ring(center, Color("#f973b6"), 10.0, AFTERIMAGE_BLAST_RADIUS, 0.18, 3.0)
+	AudioManager.play_sfx("hit_light", -5.0, 1.18)
+	if in_range:
+		var side := signf(target.global_position.x - center.x)
+		if side == 0.0:
+			side = float(fighter.facing)
+		if target.take_damage(6, Vector2(side * 180.0, -90.0), fighter, false):
+			target.trigger_paint_slip(0.14, side)
+
+func start_up_dash() -> void:
+	_reset_common_state()
+	fighter.action_anim_state = "skill2"
+	fighter.sprite.hide()
+	pose.show()
+	_play(&"up_dash")
+
 func _play(clip: StringName) -> void:
 	phase = clip
 	ticks = 0
+	pose.show_behind_parent = false
 	var is_transition := clip == &"idle_transition"
-	var is_lunge := clip == &"inspiration_dash"
+	var is_4x2_cutout := clip in [&"inspiration_dash", &"inspiration_dash_release", &"backstep", &"up_dash"]
 	pose.frame = 0
-	pose.hframes = 3 if is_transition else (4 if is_lunge else 6)
+	pose.hframes = 3 if is_transition else (4 if is_4x2_cutout else 6)
 	pose.vframes = 1 if is_transition else 2
-	pose.material = lunge_material if is_lunge else null
+	pose.material = lunge_material if clip in [&"inspiration_dash", &"inspiration_dash_release"] else null
 	if is_transition:
 		_align_pose(670.0, 325.0)
-	elif is_lunge:
+	elif clip in [&"backstep", &"up_dash"]:
+		_align_pose(382.0, 208.0)
+	elif is_4x2_cutout:
 		_align_pose(326.0, 166.0)
 	else:
 		_align_pose(326.0, 167.0)
@@ -131,6 +281,19 @@ func tick(delta: float, input: Dictionary) -> bool:
 	if fighter.is_ko or fighter.battle_locked or fighter.hitstun_timer > 0.0:
 		finish()
 		return false
+	if phase == &"inspiration_dash_charge":
+		lunge_charge_elapsed = minf(1.05, lunge_charge_elapsed + delta)
+		_update_lunge_charge_particles(delta)
+		queue_redraw()
+		if not bool(input.get("skill2_held", false)):
+			_release_inspiration_dash()
+			return active
+		fighter.velocity.x = move_toward(fighter.velocity.x, 0.0, 1400.0 * delta)
+		if not fighter.is_on_floor():
+			fighter.velocity.y += fighter.gravity_force * delta
+		fighter.move_and_slide()
+		fighter.global_position.x = clampf(fighter.global_position.x, 220.0, 1580.0)
+		return active
 	elapsed_ticks += delta / STEP
 	while active and elapsed_ticks >= 0.9999:
 		elapsed_ticks -= 1.0
@@ -138,11 +301,18 @@ func tick(delta: float, input: Dictionary) -> bool:
 			return false
 		if get_tree().paused:
 			return true
-	fighter.velocity.x = 0.0
-	if phase == &"startup" and frame <= 3:
-		fighter.velocity.x = signf(float(input["horiz"])) * float(skill2BranchA_NoHitConfig.slide_speed)
-	elif phase == &"inspiration_dash" and frame >= 3 and frame <= 6:
-		fighter.velocity.x = fighter.facing * _lunge_speed(delta)
+	if phase == &"backstep":
+		var decay := clampf(1.0 - float(ticks) / 14.0, 0.25, 1.0)
+		fighter.velocity.x = -float(fighter.facing) * 540.0 * decay
+	elif phase == &"up_dash":
+		var speed := 250.0 if frame in [3, 4] else (115.0 if frame in [2, 5, 6] else 0.0)
+		fighter.velocity.x = float(fighter.facing) * speed
+	else:
+		fighter.velocity.x = 0.0
+		if phase == &"startup" and frame <= 3:
+			fighter.velocity.x = signf(float(input["horiz"])) * float(skill2BranchA_NoHitConfig.slide_speed)
+		elif (phase == &"inspiration_dash" or phase == &"inspiration_dash_release") and frame >= 3 and frame <= 7:
+			fighter.velocity.x = fighter.facing * _lunge_speed(delta)
 	if not fighter.is_on_floor():
 		fighter.velocity.y += fighter.gravity_force * delta
 	fighter.move_and_slide()
@@ -150,9 +320,6 @@ func tick(delta: float, input: Dictionary) -> bool:
 	return active
 
 func _step(input: Dictionary) -> bool:
-	if not counter_triggered and phase in [&"recover", &"idle_transition"] and bool(input.get("skill2_just", false)):
-		_begin_lunge()
-		return true
 	ticks += 1
 	buffer_ticks = maxi(0, buffer_ticks - 1)
 	if phase == &"recover" and bool(input["light_just"]):
@@ -160,6 +327,21 @@ func _step(input: Dictionary) -> bool:
 	player.advance(STEP)
 	frame = pose.frame + (13 if phase == &"idle_transition" else 1)
 	match phase:
+		&"backstep":
+			if not player.is_playing():
+				finish()
+				return false
+		&"up_dash":
+			if ticks == UP_DASH_TICKS[0]:
+				fighter.velocity.y = -310.0
+			if ticks == UP_DASH_TICKS[0] + UP_DASH_TICKS[1]:
+				AudioManager.play_sfx("swing_heavy", -4.0, 1.22)
+			if frame in [3, 4, 5] and not _up_dash_connected:
+				_up_dash_connected = fighter._check_isfp_attack_box(Rect2(-12.0, -145.0, 122.0, 110.0), 13,
+					Vector2(220.0 * fighter.facing, -380.0))
+			if not player.is_playing():
+				finish()
+				return false
 		&"startup":
 			if not player.is_playing():
 				_play(&"sense")
@@ -186,11 +368,15 @@ func _step(input: Dictionary) -> bool:
 				finish()
 				return false
 			if not player.is_playing():
+				if is_instant_counter:
+					finish()
+					return false
 				_play(&"idle_transition")
-		&"inspiration_dash":
-			if frame >= 6 and frame <= 7 and not lunge_connected:
-				lunge_connected = fighter._check_isfp_attack_box(Rect2(-8.0, -110.0, 116.0, 75.0), 12,
-					Vector2(340.0 * fighter.facing, -145.0), BaseFighter.AttackPriority.SKILL)
+		&"inspiration_dash", &"inspiration_dash_release":
+			if frame >= 5 and frame <= 7 and not lunge_connected:
+				var dmg := int(round(lerpf(12.0, 24.0, lunge_charge_ratio)))
+				var kb := Vector2(lerpf(320.0, 520.0, lunge_charge_ratio) * fighter.facing, lerpf(-140.0, -240.0, lunge_charge_ratio))
+				lunge_connected = fighter._check_isfp_attack_box(Rect2(-8.0, -110.0, 116.0, 75.0), dmg, kb)
 			if not player.is_playing():
 				finish()
 				return false
@@ -206,7 +392,8 @@ func _step(input: Dictionary) -> bool:
 	return true
 
 func _lunge_speed(delta: float) -> float:
-	var speed := 340.0 if frame == 3 else (450.0 if frame <= 5 else 430.0)
+	var base_speed := 340.0 if frame == 3 else (450.0 if frame <= 5 else (430.0 if frame == 6 else 300.0))
+	var speed := base_speed * lerpf(1.0, 1.85, lunge_charge_ratio)
 	if lunge_connected:
 		return speed * 0.35
 	for node in get_tree().get_nodes_in_group("fighters"):
@@ -219,14 +406,72 @@ func _lunge_speed(delta: float) -> float:
 			speed = minf(speed, maxf(0.0, ahead - 26.0) / delta)
 	return speed
 
-func _begin_lunge() -> void:
+func _release_inspiration_dash() -> void:
+	lunge_charge_ratio = clampf(lunge_charge_elapsed / LUNGE_MAX_CHARGE, 0.0, 1.0)
+	_lunge_particles.clear()
+	queue_redraw()
 	fighter.sprite.hide()
 	fighter.action_anim_state = "inspiration_dash"
 	pose.self_modulate.a = 1.0
 	buffer_ticks = 0
 	lunge_connected = false
-	_play(&"inspiration_dash")
-	AudioManager.play_sfx("swing_heavy", -5.0, 1.12)
+	_play(&"inspiration_dash_release")
+	AudioManager.play_sfx("swing_heavy", -5.0, lerpf(1.08, 1.28, lunge_charge_ratio))
+
+func _update_lunge_charge_particles(delta: float) -> void:
+	var center_local := Vector2(0.0, -48.0)
+	var charge_progress := clampf(lunge_charge_elapsed / LUNGE_MAX_CHARGE, 0.0, 1.0)
+	var spawn_interval := lerpf(0.028, 0.009, charge_progress)
+	_lunge_particle_timer -= delta
+	if _lunge_particle_timer <= 0.0:
+		_lunge_particle_timer = spawn_interval
+		var cols: Array[Color] = [
+			Color("#fde047"), Color("#ff4d94"), Color("#22d3ee"), Color("#a3e635")
+		]
+		var count := 2 if charge_progress >= 0.4 else 1
+		for _i in range(count):
+			var spawn_r := randf_range(64.0, 96.0 + 30.0 * charge_progress)
+			var ang := randf_range(0.0, TAU)
+			var start_p := center_local + Vector2(cos(ang) * spawn_r * 1.2, sin(ang) * spawn_r * 0.95)
+			_lunge_particles.append({
+				"pos": start_p,
+				"color": cols[randi() % cols.size()],
+				"life": 0.0,
+				"max_life": randf_range(0.26, 0.38) / (1.0 + 0.45 * charge_progress),
+				"size": randf_range(2.8, 5.2)
+			})
+	var alive: Array[Dictionary] = []
+	for p in _lunge_particles:
+		p["life"] += delta
+		var t := clampf(float(p["life"]) / float(p["max_life"]), 0.0, 1.0)
+		var ease_t := t * t
+		p["current_pos"] = (p["pos"] as Vector2).lerp(center_local, ease_t)
+		if t < 1.0:
+			alive.append(p)
+	_lunge_particles = alive
+
+func _draw() -> void:
+	if not active or phase != &"inspiration_dash_charge" or fighter.is_ko:
+		return
+	var center_local := Vector2(0.0, -48.0)
+	var charge_progress := clampf(lunge_charge_elapsed / LUNGE_MAX_CHARGE, 0.0, 1.0)
+	for p in _lunge_particles:
+		var t := clampf(float(p["life"]) / float(p["max_life"]), 0.0, 1.0)
+		var cpos: Vector2 = p.get("current_pos", p["pos"])
+		var col: Color = p["color"]
+		var alpha := sin(t * PI) * 0.92
+		col.a = alpha
+		var sz := float(p["size"]) * (1.0 - t * 0.35)
+		draw_circle(cpos, sz * 1.65, Color(col.r, col.g, col.b, alpha * 0.38))
+		draw_circle(cpos, sz, col)
+		draw_circle(cpos, sz * 0.45, Color(1.0, 1.0, 1.0, alpha * 0.85))
+	var core_rad := lerpf(6.0, 19.0, charge_progress)
+	var pulse := 1.0 + sin(lunge_charge_elapsed * 16.0) * 0.14
+	var final_rad := core_rad * pulse
+	var core_col := Color("#fde047") if charge_progress < 0.44 else (Color("#ff4d94") if charge_progress < 0.99 else Color("#22d3ee"))
+	draw_circle(center_local, final_rad * 1.7, Color(core_col.r, core_col.g, core_col.b, 0.28 + 0.18 * charge_progress))
+	draw_circle(center_local, final_rad * 1.05, Color(core_col.r, core_col.g, core_col.b, 0.55 + 0.25 * charge_progress))
+	draw_circle(center_local, final_rad * 0.5, Color(1.0, 1.0, 1.0, 0.72 + 0.24 * charge_progress))
 
 func _blend_into_idle() -> void:
 	if idle_blend_tick == 0:
@@ -259,6 +504,7 @@ func _pulse() -> void:
 	var vfx := BattleVFX.get_current(get_tree())
 	finishing_pulse = frame == 11
 	applying_pulse = true
+	var pulse_dmg := 6 if is_instant_counter else 8
 	for node in get_tree().get_nodes_in_group("fighters"):
 		var target := node as BaseFighter
 		if target == null or target == fighter or target.is_ko or target.battle_locked:
@@ -268,7 +514,7 @@ func _pulse() -> void:
 			continue
 		var side := signf(delta.x) if absf(delta.x) > 0.01 else float(fighter.facing)
 		var knockback := Vector2(side * 480.0, -180.0) if finishing_pulse else Vector2.ZERO
-		var interrupted := target.take_damage(8, knockback, fighter, false, BaseFighter.AttackPriority.SKILL)
+		var interrupted := target.take_damage(pulse_dmg, knockback, fighter, false)
 		connected = connected or interrupted
 	applying_pulse = false
 	if finishing_pulse:
@@ -284,8 +530,11 @@ func finish() -> void:
 		return
 	active = false
 	absorbed_attacker = null
+	_lunge_particles.clear()
+	queue_redraw()
 	player.stop()
 	pose.hide()
+	pose.show_behind_parent = false
 	pose.self_modulate.a = 1.0
 	fighter.sprite.show()
 	fighter.velocity.x = 0.0
