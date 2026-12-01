@@ -84,8 +84,10 @@ func _process_blink_dash(delta: float) -> void:
 			attack_buffer_timer = 0.0
 			if attack_buffer_type == "light":
 				_perform_light_attack()
+				_trigger_held_weapon_bonus(false)
 			else:
 				_perform_heavy_attack()
+				_trigger_held_weapon_bonus(true)
 
 func get_active_buff_status() -> String:
 	var parts: Array[String] = []
