@@ -5,13 +5,14 @@ const AIR_COMBO_SHEET = preload("res://assets/fighters/isfp/newframes/ultimate_1
 const UPDATED_STRIKE_SHEET = preload("res://assets/fighters/isfp/newframes/ultimate_16f_sheet_v3.png")
 const FOLLOW_UP_SHEET = preload("res://assets/fighters/isfp/newframes/ultimate_16f_sheet_v4.png")
 const CAGE_ART = preload("res://assets/fighters/isfp/newframes/ultimate_paint_rope_cage_concept.png")
-const STRIKE_BACKDROP = preload("res://assets/fighters/isfp/newframes/ultimate_strike_backdrops.png")
-const CANVAS_PAPER = preload("res://assets/fighters/isfp/newframes/ultimate_canvas_paper.png")
-const CANVAS_SPLATS = preload("res://assets/fighters/isfp/newframes/ultimate_canvas_splats.png")
+const STRIKE_BACKDROP = preload("res://assets/fighters/isfp/newframes/ultimate_ink_slashes.png")
+const INK_WORLD = preload("res://assets/fighters/isfp/newframes/ultimate_ink_world.png")
+const CANVAS_SPLATS = preload("res://assets/fighters/isfp/newframes/ultimate_ink_burst.png")
 const CANVAS_SHADER = preload("res://shaders/isfp_ultimate_canvas.gdshader")
 const STRIKE_FRAMES: Array[int] = [7, 9, 10, 11, 12, 13]
 const CUTOUT = preload("res://shaders/cutout_white.gdshader")
-const FRAME_TICKS: Array[int] = [2, 3, 3, 3, 3, 4, 13, 4, 6, 5, 4, 3, 3, 9, 4, 14, 4]
+const FRAME_TICKS: Array[int] = [2, 3, 3, 3, 3, 4, 13, 4, 6, 5, 4, 3, 3, 9, 8, 10, 4]
+const LANDING_MOTION_TICKS := 13
 const STEP: float = 1.0 / 60.0
 const DURATION: float = 3.0
 const BURST_FRAME := 16
@@ -37,6 +38,9 @@ var cage: Sprite2D
 var launch_ghost: Sprite2D
 var strike_backdrop: Sprite2D
 var canvas_material: ShaderMaterial
+var lens_material: ShaderMaterial
+var slash_age := 1.0
+var ink_burst_age := -1.0
 var backdrop_fighter_depths: Dictionary = {}
 var startup_target: BaseFighter
 var launch_origin: Vector2
@@ -72,7 +76,7 @@ func _ready() -> void:
 	add_child(cage)
 
 	strike_backdrop = Sprite2D.new()
-	strike_backdrop.texture = CANVAS_PAPER
+	strike_backdrop.texture = INK_WORLD
 	canvas_material = ShaderMaterial.new()
 	canvas_material.shader = CANVAS_SHADER
 	canvas_material.set_shader_parameter("slash_atlas", STRIKE_BACKDROP)
@@ -117,6 +121,7 @@ func _ready() -> void:
 	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 
 func start() -> void:
+	_clear_ink()
 	active = true
 	set_physics_process(true)
 	cinematic_locked = false
@@ -147,7 +152,18 @@ func start() -> void:
 	overlay = preload("res://scripts/ISFPUltimateOverlay.gd").new()
 	layer.add_child(overlay)
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	overlay.shatter_duration = DURATION * float(FRAME_TICKS[BURST_FRAME - 1] + FRAME_TICKS[BURST_FRAME]) / original_ticks - BLOW_BEFORE_BURST
+	var lens := TextureRect.new()
+	lens.texture = INK_WORLD
+	lens.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	lens.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lens_material = canvas_material.duplicate() as ShaderMaterial
+	lens_material.set_shader_parameter("foreground", true)
+	lens_material.set_shader_parameter("slash_count", 0)
+	lens_material.set_shader_parameter("burst_progress", 0.0)
+	lens_material.set_shader_parameter("world_opacity", 1.0)
+	lens.material = lens_material
+	overlay.add_child(lens)
+	lens.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	overlay.begin_frame(1)
 	var vfx := BattleVFX.get_current(get_tree())
 	if vfx:
@@ -156,14 +172,30 @@ func start() -> void:
 	AudioManager.play_sfx("ult_cast", -1.5)
 
 func _exit_tree() -> void:
+	_hide_strike_backdrop()
 	if active:
-		_hide_strike_backdrop()
 		_release_target()
 		GameManager.end_cinematic(self)
 
 func _physics_process(delta: float) -> void:
 	if GameManager.is_pause_menu_open or (get_tree().paused and not cinematic_locked):
 		return
+	if ink_burst_age >= 0.0:
+		ink_burst_age += delta
+		var progress := clampf(ink_burst_age / 0.5, 0.0, 1.0)
+		var opacity := 1.0 - smoothstep(0.30, 1.0, progress)
+		lens_material.set_shader_parameter("burst_progress", progress)
+		lens_material.set_shader_parameter("world_opacity", opacity)
+		canvas_material.set_shader_parameter("world_opacity", opacity)
+	if not active:
+		if ink_burst_age >= 0.5:
+			_clear_ink()
+			set_physics_process(false)
+		else:
+			_fit_strike_backdrop()
+		return
+	slash_age = minf(1.0, slash_age + delta / 0.16)
+	lens_material.set_shader_parameter("slash_age", slash_age)
 	if cinematic_locked and is_instance_valid(camera) and camera.has_method("advance_cinematic"):
 		camera.advance_cinematic(delta)
 	if is_instance_valid(target):
@@ -290,7 +322,7 @@ func _enter_frame() -> void:
 		13:
 			_strike(9, 0.0, 4, 14.0, 8)
 		14:
-			var landing_time := (FRAME_TICKS[13] + FRAME_TICKS[14]) * STEP
+			var landing_time := LANDING_MOTION_TICKS * STEP
 			var drop := maxf(0.0, caster_floor - fighter.global_position.y)
 			fighter.velocity = Vector2(0.0, maxf(165.0, drop / landing_time - fighter.gravity_force * landing_time * 0.5))
 
@@ -301,6 +333,9 @@ func _update_strike_backdrop() -> void:
 	var index := STRIKE_FRAMES.find(frame)
 	if index >= 0:
 		canvas_material.set_shader_parameter("slash_count", index + 1)
+		lens_material.set_shader_parameter("slash_count", index + 1)
+		lens_material.set_shader_parameter("slash_age", 0.0)
+		slash_age = 0.0
 
 func _show_strike_backdrop() -> void:
 	for node in get_tree().get_nodes_in_group("fighters"):
@@ -310,19 +345,26 @@ func _show_strike_backdrop() -> void:
 			combatant.z_index = maxi(combatant.z_index, 12)
 	cage.z_index = 11
 	canvas_material.set_shader_parameter("slash_count", 0)
-	canvas_material.set_shader_parameter("burst_progress", 0.0)
+	canvas_material.set_shader_parameter("world_opacity", 1.0)
 	canvas_material.set_shader_parameter("face_left", pose.flip_h)
+	lens_material.set_shader_parameter("face_left", pose.flip_h)
 	_fit_strike_backdrop()
 	strike_backdrop.show()
 
 func _fit_strike_backdrop() -> void:
 	var viewport_rect := get_viewport_rect()
-	var screen_scale := viewport_rect.size / CANVAS_PAPER.get_size()
+	var screen_scale := viewport_rect.size / INK_WORLD.get_size()
 	var screen_transform := Transform2D(0.0, screen_scale, 0.0, viewport_rect.get_center())
 	strike_backdrop.global_transform = get_canvas_transform().affine_inverse() * screen_transform
-	if is_instance_valid(overlay) and overlay.bursting:
-		canvas_material.set_shader_parameter("burst_progress",
-			clampf(overlay.shatter_age / overlay.shatter_duration, 0.0, 1.0))
+
+func _clear_ink() -> void:
+	_hide_strike_backdrop()
+	ink_burst_age = -1.0
+	slash_age = 1.0
+	if is_instance_valid(overlay):
+		overlay.hide()
+		overlay.get_parent().queue_free()
+		overlay = null
 
 func _hide_strike_backdrop() -> void:
 	if is_instance_valid(strike_backdrop):
@@ -338,9 +380,10 @@ func _break_cage() -> void:
 	var viewport_size := get_viewport_rect().size
 	var screen_position := get_canvas_transform() * cage.global_position
 	overlay.burst(screen_position / viewport_size)
-	canvas_material.set_shader_parameter("impact", overlay.burst_origin)
+	lens_material.set_shader_parameter("impact", overlay.burst_origin)
+	ink_burst_age = 0.0
 	_release_target()
-	AudioManager.play_sfx("glass_shatter", -2.5)
+	AudioManager.play_sfx("hit_heavy", -2.5)
 	GameManager.trigger_hitstop(4.0 * STEP)
 	GameManager.trigger_shake(12.0, 8.0 * STEP)
 
@@ -433,17 +476,14 @@ func finish() -> void:
 		return
 	active = false
 	cinematic_locked = false
-	set_physics_process(false)
-	_hide_strike_backdrop()
+	if ink_burst_age < 0.0:
+		set_physics_process(false)
+		_clear_ink()
 	GameManager.end_cinematic(self)
 	_release_target()
 	_clear_launch_ghost()
 	if is_instance_valid(camera) and camera.has_method("set_ultimate_zoom"):
 		camera.set_ultimate_zoom(self, 1.0)
-	if is_instance_valid(overlay):
-		overlay.hide()
-		overlay.get_parent().queue_free()
-		overlay = null
 	player.stop()
 	pose.hide()
 	queue_redraw()

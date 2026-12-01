@@ -82,9 +82,19 @@ var _isfp_prev_facing: int = 1
 var _isfp_turn_grace_timer: float = 0.0
 var paint_slow_timer: float = 0.0
 var paint_slow_mult: float = 1.0
+var ink_spray_slow_time := 0.0
 var paint_slip_timer: float = 0.0
 var paint_slip_dir: float = 0.0
 var skill1_buffer_timer: float = 0.0
+const INK_FIELD_RADIUS := 170.0
+const INK_FIELD_FRONT_OFFSET := 58.0
+const INK_FIELD_DURATION := 3.0
+const INK_FIELD_BUFFER := 5.0 / 60.0
+var _ink_field_time := 0.0
+var _ink_field_ring: Sprite2D
+var _ink_field_pose: Sprite2D
+var _ink_field_owner: BaseFighter
+var _ink_field_inputs: Dictionary = {}
 var guarding: bool = false
 var basic_cd: float = 0.0
 var skill1_cd: float = 0.0
@@ -191,16 +201,22 @@ func load_fighter_sprites(fid: String) -> void:
 		var cfg: Dictionary = _sheet_configs[state_name] as Dictionary
 		var p: String = String(cfg["path"])
 		if ResourceLoader.exists(p):
-			_sheet_textures[state_name] = load(p) as Texture2D
-		elif cfg.has("fallback_path") and ResourceLoader.exists(String(cfg["fallback_path"])):
+			var texture := load(p) as Texture2D
+			if texture != null:
+				_sheet_textures[state_name] = texture
+				continue
+		if cfg.has("fallback_path") and ResourceLoader.exists(String(cfg["fallback_path"])):
 			var fb_cfg: Dictionary = cfg.duplicate()
 			fb_cfg["path"] = String(cfg["fallback_path"])
+			var fallback := load(String(fb_cfg["path"])) as Texture2D
+			if fallback == null:
+				continue
 			fb_cfg["cols"] = int(cfg.get("fallback_cols", cfg["cols"]))
 			fb_cfg["rows"] = int(cfg.get("fallback_rows", cfg["rows"]))
 			fb_cfg["frames"] = int(cfg.get("fallback_frames", cfg["frames"]))
 			fb_cfg["start"] = int(cfg.get("fallback_start", 0))
 			_sheet_configs[state_name] = fb_cfg
-			_sheet_textures[state_name] = load(String(fb_cfg["path"])) as Texture2D
+			_sheet_textures[state_name] = fallback
 	_current_anim = ""
 	if _sheet_textures.is_empty():
 		var tex: Texture2D = GameManager.get_portrait_texture(fid)
@@ -234,6 +250,8 @@ func get_active_buff_status() -> String:
 	return ""
 
 func reset_for_new_round(spawn_pos: Vector2, keep_ep_ratio: float = 0.3) -> void:
+	_end_ink_field()
+	_ink_field_owner = null
 	if paint_counter != null:
 		paint_counter.finish()
 		paint_counter.clear_afterimage()
@@ -276,6 +294,7 @@ func reset_for_new_round(spawn_pos: Vector2, keep_ep_ratio: float = 0.3) -> void
 	isfp_skill1_projectile_spawned = false
 	paint_slow_timer = 0.0
 	paint_slow_mult = 1.0
+	ink_spray_slow_time = 0.0
 	paint_slip_timer = 0.0
 	paint_slip_dir = 0.0
 	skill1_buffer_timer = 0.0
@@ -488,8 +507,8 @@ func clear_practice_dummy_input() -> void:
 
 func _get_effective_move_speed() -> float:
 	var spd: float = move_speed
-	if paint_slow_timer > 0.0:
-		spd *= paint_slow_mult
+	var puddle_multiplier := paint_slow_mult if paint_slow_timer > 0.0 else 1.0
+	spd *= minf(puddle_multiplier, 0.7 if ink_spray_slow_time > 0.0 else 1.0)
 	return spd
 
 func _get_attack_speed_mult() -> float:
@@ -522,6 +541,7 @@ func _update_hit_flash(delta: float) -> void:
 		sprite.offset.x = sin(Time.get_ticks_msec() * 0.09) * 5.0 if hit_flash_timer > 0.0 else 0.0
 
 func _physics_process(delta: float) -> void:
+	ink_spray_slow_time = maxf(0.0, ink_spray_slow_time - delta)
 	dash_timer = maxf(0.0, dash_timer - delta)
 	dash_cd = maxf(0.0, dash_cd - delta)
 	dash_ghost_timer = maxf(0.0, dash_ghost_timer - delta)
@@ -613,6 +633,8 @@ func _physics_process(delta: float) -> void:
 			GameManager.combo_updated.emit(player_index, 0, 0)
 
 	_update_hit_flash(delta)
+	if battle_locked or is_ko or is_instance_valid(isfp_ultimate_owner):
+		_end_ink_field()
 	if paint_counter != null and (battle_locked or is_ko):
 		paint_counter.finish()
 
@@ -622,6 +644,17 @@ func _physics_process(delta: float) -> void:
 		_play_anim("hit")
 		queue_redraw()
 		return
+
+	if is_instance_valid(_ink_field_owner):
+		if _ink_field_owner._ink_field_time > 0.0 and not is_ko and not battle_locked and global_position.distance_to(_ink_field_owner.global_position) <= INK_FIELD_RADIUS:
+			_restore_ink_field_proportions()
+			var front_x := clampf(_ink_field_owner.global_position.x + float(_ink_field_owner.facing) * INK_FIELD_FRONT_OFFSET, 220.0, 1580.0)
+			velocity.x = clampf((front_x - global_position.x) / delta, -230.0, 230.0)
+			velocity.y = 0.0 if is_on_floor() else velocity.y + gravity_force * delta
+			move_and_slide()
+			_advance_anim(delta)
+			return
+		_ink_field_owner = null
 
 	# 攻击框生效时间倒计时，时间一到自动关闭 Hitbox
 	if hitbox_active_timer > 0.0:
@@ -666,6 +699,12 @@ func _physics_process(delta: float) -> void:
 		air_jumps_left = 1
 
 	var inp: Dictionary = _read_inputs()
+	if _ink_field_time > 0.0:
+		if _tick_ink_field(delta, inp):
+			return
+		for key in _ink_field_inputs:
+			inp[key] = true
+		_ink_field_inputs.clear()
 	var can_act: bool = hitstun_timer <= 0.0 and shield_broken_timer <= 0.0
 	var horiz: float = float(inp["horiz"])
 	var guard_held: bool = bool(inp["guard_held"])
@@ -837,7 +876,8 @@ func _physics_process(delta: float) -> void:
 			if absf(velocity.x) < 5.0 and horiz == 0.0:
 				velocity.x = 0.0
 			# 地面跳（含土狼时间 + 跳跃缓冲）
-			if jump_buffer_timer > 0.0 and coyote_timer > 0.0:
+			var jump_chord_ready := fighter_id != "isfp" or not up_held or jump_buffer_timer <= 0.055
+			if jump_buffer_timer > 0.0 and coyote_timer > 0.0 and jump_chord_ready:
 				velocity.y = -jump_force
 				coyote_timer = 0.0
 				jump_buffer_timer = 0.0
@@ -999,6 +1039,9 @@ func _sync_animation_state() -> void:
 	if hitstun_timer > 0.0 and (has_rig or _sheet_textures.has("hit")):
 		_play_anim("hit")
 	elif charging_slot != "":
+		if fighter_id == "isfp" and charging_slot == "skill1" and charge_dir == "up":
+			_play_anim("idle")
+			return
 		var charge_anim_name := charging_slot + "_charge"
 		if anim_player and anim_player.has_animation(charge_anim_name):
 			_play_anim(charge_anim_name)
@@ -1216,7 +1259,9 @@ func _process_charge_skill(delta: float, can_act: bool, horiz: float, guard_held
 				vfx.spawn_floating_text(global_position + Vector2(0.0, -110.0), "MAX 蓄力!" if charge_level >= 3 else "LV.2 蓄力!", ring_col, 0.92)
 
 		# ISFP U技能（Skill 1）彩色粒子不规则向笔尖聚拢效果更新
-		if charging_slot == "skill1" and (fighter_id == "isfp" or (anim_player and anim_player.has_animation("skill1_charge"))):
+		if charging_slot == "skill1" and fighter_id == "isfp" and charge_dir == "up" and paint_counter != null:
+			paint_counter.update_upper_paint_charge(delta, charge_elapsed)
+		elif charging_slot == "skill1" and (fighter_id == "isfp" or (anim_player and anim_player.has_animation("skill1_charge"))):
 			_update_isfp_charge_particles(delta)
 
 		if not held:
@@ -1226,6 +1271,8 @@ func _process_charge_skill(delta: float, can_act: bool, horiz: float, guard_held
 			_pending_isfp_skill1_charge_time = charge_elapsed
 			charging_slot = ""
 			_charge_particles.clear()
+			if paint_counter != null:
+				paint_counter.queue_redraw()
 			on_charge_skill_release(slot, lv, d)
 			if practice_skip_skill_cooldowns:
 				skill1_cd = 0.0
@@ -1246,7 +1293,7 @@ func _process_charge_skill(delta: float, can_act: bool, horiz: float, guard_held
 					_update_facing_visual()
 					_isfp_turn_grace_timer = 0.0
 					aim = "back"
-			if aim != "":
+			if aim != "" and aim != "up":
 				_perform_isfp_dir_skill1(aim)
 				if practice_skip_skill_cooldowns:
 					skill1_cd = 0.0
@@ -1255,7 +1302,11 @@ func _process_charge_skill(delta: float, can_act: bool, horiz: float, guard_held
 		charge_elapsed = 0.0
 		charge_level = 1
 		_last_charge_level = 1
-		charge_dir = "neutral" if fighter_id == "isfp" else (aim if aim != "" else "neutral")
+		charge_dir = aim if aim != "" else "neutral"
+		if fighter_id == "isfp" and aim == "up":
+			jump_buffer_timer = 0.0
+			jump_startup_timer = 0.0
+			velocity.x = 0.0
 		AudioManager.play_sfx("charge_1", -7.0)
 		return true
 	if paint_counter == null and bool(inp["skill2_just"]) and skill2_cd <= 0.0:
@@ -1272,6 +1323,9 @@ func _process_charge_skill(delta: float, can_act: bool, horiz: float, guard_held
 func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 	var vfx := BattleVFX.get_current(get_tree())
 	if slot == "skill1":
+		if fighter_id == "isfp" and dir == "up":
+			_perform_isfp_dir_skill1("up")
+			return
 		if fighter_id == "isfp" or (anim_player and anim_player.has_animation("skill1")):
 			_perform_isfp_skill1(level, dir, true)
 			return
@@ -1539,9 +1593,12 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 	return true
 
 func _interrupt_move_on_hit() -> void:
+	_end_ink_field()
 	if paint_ultimate != null and paint_ultimate.active:
 		paint_ultimate.finish()
 	charging_slot = ""
+	if paint_counter != null:
+		paint_counter.queue_redraw()
 	_charge_particles.clear()
 	if paint_counter != null and paint_counter.active:
 		paint_counter.finish()
@@ -1605,7 +1662,7 @@ func _draw() -> void:
 		draw_arc(Vector2(0.0, -48.0), 46.0, 0.0, TAU * minf(1.0, charge_elapsed / 1.05), 24, col, 4.0)
 
 	# 绘制 ISFP 笔尖聚拢彩色粒子与微弱光核
-	if is_isfp_skill1_charge and not is_ko:
+	if is_isfp_skill1_charge and not is_ko and not (fighter_id == "isfp" and charge_dir == "up"):
 		_draw_isfp_charge_particles()
 
 	# 破防眩晕：头顶旋转金星提示
@@ -1713,11 +1770,8 @@ func _perform_isfp_dir_skill1(dir: String) -> void:
 			_add_isfp_projectile(blob)
 			AudioManager.play_sfx("swing_heavy", -4.0, 1.18)
 		"up":
-			# W + U：灵感喷泉，原地挥手向对空扇形散射 5 颗颜料弹（不跳跃）
 			jump_buffer_timer = 0.0
-			if jump_startup_timer > 0.0:
-				jump_startup_timer = 0.0
-				velocity.y = maxf(0.0, velocity.y)
+			jump_startup_timer = 0.0
 			action_anim_state = "skill"
 			action_anim_timer = 0.24
 			_play_anim("skill1", true)
@@ -1725,44 +1779,110 @@ func _perform_isfp_dir_skill1(dir: String) -> void:
 			spawn_slash_arc(-135.0, -25.0, 115.0, Color("#06b6d4"), 0.20)
 			if vfx:
 				vfx.spawn_brush_tip_splatter(global_position + Vector2(facing * 24.0, -86.0), facing)
-			var spread: Array[Vector2] = [
-				Vector2(-80.0, -500.0),
-				Vector2(40.0, -560.0),
-				Vector2(150.0, -580.0),
-				Vector2(260.0, -540.0),
-				Vector2(360.0, -480.0)
-			]
-			for vel in spread:
+			var progress := clampf(_pending_isfp_skill1_charge_time / 0.95, 0.0, 1.0)
+			var full_charge := progress >= 1.0
+			var origin := global_position + Vector2(0.0, -55.0)
+			for index in range(8):
+				var angle := TAU * float(index) / 8.0 - PI / 8.0
+				var direction := Vector2(cos(angle), sin(angle) * lerpf(0.48, 1.0, progress)).normalized()
 				var blob := PaintBlobProjectileScene.new()
 				blob.owner_fighter = self
-				blob.global_position = global_position + Vector2(facing * 24.0, -86.0)
-				blob.charge_level = 1
+				blob.global_position = origin
 				blob.dir_param = "up_fountain"
-				blob.velocity = Vector2(float(facing) * vel.x, vel.y)
+				blob.gravity_accel = 0.0
+				blob.velocity = direction * lerpf(420.0, 1100.0, progress)
+				blob.max_lifetime = 2.7 if full_charge else lerpf(0.35, 0.85, progress)
 				blob.damage = 5
 				_add_isfp_projectile(blob)
 			AudioManager.play_sfx("swing_light", -3.0, 1.25)
 		"down":
-			# S + U：重彩砸地，近身震荡并铺开强化颜料滩
-			action_anim_state = "skill"
-			action_anim_timer = 0.28
-			_play_anim("heavy", true)
-			trigger_squash(1.24, 0.78)
-			var slam_pos := global_position
-			_spawn_isfp_puddle_at(slam_pos, true)
-			if vfx:
-				vfx.spawn_paint_hit_sparks(slam_pos + Vector2(0.0, -16.0), true)
-				vfx.spawn_shockwave_ring(slam_pos + Vector2(0.0, -8.0), Color("#ec4899"), 12.0, 110.0, 0.20, 4.0)
-			for node in get_tree().get_nodes_in_group("fighters"):
-				var target := node as BaseFighter
-				if target == null or target == self or target.is_ko or target.battle_locked:
-					continue
-				if target.global_position.distance_to(slam_pos) <= 110.0:
-					var side := signf(target.global_position.x - slam_pos.x)
-					if absf(side) < 0.01:
-						side = float(facing)
-					target.take_damage(10, Vector2(side * 280.0, -220.0), self, false)
-			AudioManager.play_sfx("air_slam", -3.0, 1.08)
+			_start_ink_field()
+
+func _start_ink_field() -> void:
+	_ink_field_time = INK_FIELD_DURATION
+	_ink_field_inputs.clear()
+	action_anim_state = ""
+	action_anim_timer = 0.0
+	dash_timer = 0.0
+	fast_falling = false
+	air_slamming = false
+	velocity.x = 0.0
+	_ink_field_ring = Sprite2D.new()
+	_ink_field_ring.texture = preload("res://assets/fighters/isfp/newframes/isfp_u_ink_ripples.png")
+	_ink_field_ring.hframes = 2
+	_ink_field_ring.vframes = 2
+	_ink_field_ring.z_as_relative = false
+	_ink_field_ring.z_index = 0
+	_ink_field_ring.modulate = Color(0.91, 0.94, 0.98, 0.62)
+	var cell := _ink_field_ring.texture.get_size() * 0.5
+	_ink_field_ring.scale = Vector2(INK_FIELD_RADIUS * 2.27, 130.0) / cell
+	add_child(_ink_field_ring)
+	_ink_field_pose = Sprite2D.new()
+	_ink_field_pose.texture = preload("res://assets/fighters/isfp/newframes/isfp_u_ink_kneel.png")
+	_ink_field_pose.flip_h = facing < 0
+	_ink_field_pose.scale = Vector2.ONE * (target_sprite_height * 0.86 / _ink_field_pose.texture.get_height())
+	_ink_field_pose.position.y = -target_sprite_height * 0.39
+	add_child(_ink_field_pose)
+	sprite.hide()
+	_lock_ink_field_targets()
+
+func _lock_ink_field_targets() -> void:
+	for node in get_tree().get_nodes_in_group("fighters"):
+		var target := node as BaseFighter
+		if target == null or target == self or target.is_ko or target.battle_locked or target.invincible_timer > 0.0 or is_instance_valid(target.isfp_ultimate_owner):
+			continue
+		if target._ink_field_owner == self or global_position.distance_to(target.global_position) > INK_FIELD_RADIUS:
+			continue
+		target._interrupt_move_on_hit()
+		target._ink_field_owner = self
+		target._restore_ink_field_proportions()
+		target.guarding = false
+		target.dash_timer = 0.0
+		target.velocity = Vector2.ZERO
+		target.attack_buffer_timer = 0.0
+		target.jump_buffer_timer = 0.0
+		target.skill1_buffer_timer = 0.0
+
+func _restore_ink_field_proportions() -> void:
+	_juice_scale = Vector2.ONE
+	_juice_rot = 0.0
+	sprite.scale = _base_sprite_scale
+	sprite.rotation = 0.0
+	if rig != null:
+		rig.trigger_squash(1.0, 1.0)
+
+func _tick_ink_field(delta: float, input: Dictionary) -> bool:
+	for key in _ink_field_inputs.keys():
+		_ink_field_inputs[key] -= delta
+		if _ink_field_inputs[key] <= 0.0:
+			_ink_field_inputs.erase(key)
+	for key in ["light_just", "heavy_just", "dash_just", "skill2_just", "ult_just"]:
+		if bool(input.get(key, false)):
+			_ink_field_inputs[key] = INK_FIELD_BUFFER
+	if not bool(input["skill1_held"]) or _ink_field_time <= delta:
+		var buffered := _ink_field_inputs.duplicate()
+		_end_ink_field()
+		_ink_field_inputs = buffered
+		return false
+	_ink_field_time -= delta
+	_ink_field_ring.frame = int((INK_FIELD_DURATION - _ink_field_time) * 12.0) % 4
+	_lock_ink_field_targets()
+	velocity.x = 0.0
+	if not is_on_floor():
+		velocity.y += gravity_force * delta
+	move_and_slide()
+	return true
+
+func _end_ink_field() -> void:
+	if _ink_field_time <= 0.0:
+		return
+	_ink_field_time = 0.0
+	_ink_field_inputs.clear()
+	_ink_field_pose.hide()
+	_ink_field_pose.queue_free()
+	_ink_field_ring.hide()
+	_ink_field_ring.queue_free()
+	sprite.show()
 
 func _add_isfp_projectile(blob: Node) -> void:
 	var p := get_parent()

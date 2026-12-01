@@ -47,6 +47,8 @@ var _lunge_particle_timer := 0.0
 var _up_dash_connected := false
 var _afterimage: Sprite2D
 var _afterimage_time_left := 0.0
+var _afterimage_speed := 0.0
+var _charged_clip: StringName
 var _afterimage_striker: BaseFighter
 var lunge_material: ShaderMaterial
 var applying_pulse := false
@@ -146,6 +148,7 @@ func start_instant_counter() -> void:
 
 func start_inspiration_dash() -> void:
 	_reset_common_state()
+	_charged_clip = &"inspiration_dash_release"
 	fighter.action_anim_state = "inspiration_dash"
 	fighter.sprite.hide()
 	pose.show()
@@ -164,8 +167,9 @@ func start_inspiration_dash() -> void:
 	queue_redraw()
 
 func start_backstep() -> void:
-	_reset_common_state()
-	fighter.action_anim_state = "skill2"
+	_start_directional_charge(&"backstep")
+
+func _release_backstep() -> void:
 	fighter.sprite.hide()
 	pose.show()
 	_play(&"backstep")
@@ -185,6 +189,7 @@ func _spawn_afterimage() -> void:
 	add_child(_afterimage)
 	_afterimage.global_position = fighter.global_position + Vector2(0.0, -fighter.target_sprite_height * 0.5)
 	_afterimage_time_left = AFTERIMAGE_LIFETIME
+	_afterimage_speed = float(fighter.facing) * 115.0 if lunge_charge_ratio >= 1.0 else 0.0
 
 func clear_afterimage() -> void:
 	if is_instance_valid(_afterimage):
@@ -210,6 +215,7 @@ func _physics_process(delta: float) -> void:
 	if _afterimage_time_left <= 0.0:
 		clear_afterimage()
 		return
+	_afterimage.global_position.x = clampf(_afterimage.global_position.x + _afterimage_speed * delta, 220.0, 1580.0)
 	var center := _afterimage.global_position
 	_afterimage.modulate.a = 0.85 * clampf(_afterimage_time_left / 0.22, 0.0, 1.0)
 	for node in get_tree().get_nodes_in_group("fighters"):
@@ -241,11 +247,22 @@ func _burst_afterimage(target: BaseFighter, center: Vector2, in_range: bool) -> 
 			target.trigger_paint_slip(0.14, side)
 
 func start_up_dash() -> void:
+	_start_directional_charge(&"up_dash")
+
+func _start_directional_charge(clip: StringName) -> void:
 	_reset_common_state()
-	fighter.action_anim_state = "skill2"
+	_charged_clip = clip
 	fighter.sprite.hide()
 	pose.show()
-	_play(&"up_dash")
+	_play(clip)
+	player.pause()
+	if clip == &"backstep":
+		pose.hide()
+		fighter._play_anim("idle", true)
+		fighter.sprite.show()
+	fighter.velocity.x = 0.0
+	phase = &"inspiration_dash_charge"
+	AudioManager.play_sfx("charge_1", -7.0)
 
 func _play(clip: StringName) -> void:
 	phase = clip
@@ -282,11 +299,16 @@ func tick(delta: float, input: Dictionary) -> bool:
 		finish()
 		return false
 	if phase == &"inspiration_dash_charge":
+		if _charged_clip != &"inspiration_dash_release" and not fighter.is_on_floor():
+			fighter.velocity.x = 0.0
+			fighter.velocity.y += fighter.gravity_force * delta
+			fighter.move_and_slide()
+			return active
 		lunge_charge_elapsed = minf(1.05, lunge_charge_elapsed + delta)
 		_update_lunge_charge_particles(delta)
 		queue_redraw()
 		if not bool(input.get("skill2_held", false)):
-			_release_inspiration_dash()
+			_release_charged_skill()
 			return active
 		fighter.velocity.x = move_toward(fighter.velocity.x, 0.0, 1400.0 * delta)
 		if not fighter.is_on_floor():
@@ -303,9 +325,9 @@ func tick(delta: float, input: Dictionary) -> bool:
 			return true
 	if phase == &"backstep":
 		var decay := clampf(1.0 - float(ticks) / 14.0, 0.25, 1.0)
-		fighter.velocity.x = -float(fighter.facing) * 540.0 * decay
+		fighter.velocity.x = -float(fighter.facing) * lerpf(540.0, 920.0, lunge_charge_ratio) * decay
 	elif phase == &"up_dash":
-		var speed := 250.0 if frame in [3, 4] else (115.0 if frame in [2, 5, 6] else 0.0)
+		var speed := 250.0 if frame in [3, 4] else (115.0 if frame in [2, 5] else 0.0)
 		fighter.velocity.x = float(fighter.facing) * speed
 	else:
 		fighter.velocity.x = 0.0
@@ -324,6 +346,8 @@ func _step(input: Dictionary) -> bool:
 	buffer_ticks = maxi(0, buffer_ticks - 1)
 	if phase == &"recover" and bool(input["light_just"]):
 		buffer_ticks = skill2BranchA_NoHitConfig.buffer_ticks
+	if phase == &"up_dash" and frame == 6 and not fighter.is_on_floor():
+		return true
 	player.advance(STEP)
 	frame = pose.frame + (13 if phase == &"idle_transition" else 1)
 	match phase:
@@ -333,12 +357,12 @@ func _step(input: Dictionary) -> bool:
 				return false
 		&"up_dash":
 			if ticks == UP_DASH_TICKS[0]:
-				fighter.velocity.y = -310.0
+				fighter.velocity.y = -fighter.jump_force * lerpf(1.0, 1.35, lunge_charge_ratio)
 			if ticks == UP_DASH_TICKS[0] + UP_DASH_TICKS[1]:
 				AudioManager.play_sfx("swing_heavy", -4.0, 1.22)
 			if frame in [3, 4, 5] and not _up_dash_connected:
 				_up_dash_connected = fighter._check_isfp_attack_box(Rect2(-12.0, -145.0, 122.0, 110.0), 13,
-					Vector2(220.0 * fighter.facing, -380.0))
+					Vector2(220.0 * fighter.facing, lerpf(-380.0, -620.0, lunge_charge_ratio)))
 			if not player.is_playing():
 				finish()
 				return false
@@ -406,10 +430,16 @@ func _lunge_speed(delta: float) -> float:
 			speed = minf(speed, maxf(0.0, ahead - 26.0) / delta)
 	return speed
 
-func _release_inspiration_dash() -> void:
+func _release_charged_skill() -> void:
 	lunge_charge_ratio = clampf(lunge_charge_elapsed / LUNGE_MAX_CHARGE, 0.0, 1.0)
 	_lunge_particles.clear()
 	queue_redraw()
+	if _charged_clip == &"backstep":
+		_release_backstep()
+		return
+	if _charged_clip == &"up_dash":
+		_play(&"up_dash")
+		return
 	fighter.sprite.hide()
 	fighter.action_anim_state = "inspiration_dash"
 	pose.self_modulate.a = 1.0
@@ -450,8 +480,17 @@ func _update_lunge_charge_particles(delta: float) -> void:
 			alive.append(p)
 	_lunge_particles = alive
 
+func update_upper_paint_charge(delta: float, elapsed: float) -> void:
+	if elapsed <= delta * 2.0:
+		_lunge_particles.clear()
+		_lunge_particle_timer = 0.0
+	lunge_charge_elapsed = elapsed
+	_update_lunge_charge_particles(delta)
+	queue_redraw()
+
 func _draw() -> void:
-	if not active or phase != &"inspiration_dash_charge" or fighter.is_ko:
+	var upper_paint_charge := fighter.charging_slot == "skill1" and fighter.charge_dir == "up"
+	if fighter.is_ko or (not upper_paint_charge and (not active or phase != &"inspiration_dash_charge")):
 		return
 	var center_local := Vector2(0.0, -48.0)
 	var charge_progress := clampf(lunge_charge_elapsed / LUNGE_MAX_CHARGE, 0.0, 1.0)

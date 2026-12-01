@@ -22,7 +22,8 @@ var _sprite: Sprite2D
 var _mat: ShaderMaterial
 
 func _ready() -> void:
-	z_index = 5 # 处于地面之上、角色阴影与模型之下
+	z_as_relative = false
+	z_index = 0
 	add_to_group("paint_puddles")
 
 	if is_temp:

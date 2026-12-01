@@ -51,7 +51,7 @@ func _physics_process(delta: float) -> void:
 	global_position += velocity * delta
 
 	# 边缘越界检查
-	if global_position.x < 150.0 or global_position.x > 1650.0 or global_position.y > 800.0:
+	if global_position.x < 150.0 or global_position.x > 1650.0 or global_position.y > 800.0 or global_position.y < -160.0:
 		queue_free()
 		return
 
@@ -74,7 +74,7 @@ func _physics_process(delta: float) -> void:
 			return
 
 	# 2. 检测落地（主地面或平台顶部）
-	if velocity.y > 0.0:
+	if velocity.y > 0.0 and dir_param != "up_fountain":
 		# 主地面检测 (Y ~ 580)
 		if prev_pos.y <= STAGE_GROUND_Y and global_position.y >= STAGE_GROUND_Y:
 			global_position.y = STAGE_GROUND_Y
@@ -101,6 +101,8 @@ func _on_hit_target(target: BaseFighter) -> void:
 	
 	var interrupted := target.take_damage(damage, kb, owner_fighter, false)
 	if interrupted:
+		if dir_param == "up_fountain":
+			target.ink_spray_slow_time = 3.0
 		target.hitstun_timer = 0.166
 		target.hit_flash_timer = 0.033
 		GameManager.trigger_hitstop(0.05)
@@ -111,7 +113,8 @@ func _on_hit_target(target: BaseFighter) -> void:
 		AudioManager.play_sfx("hit_light", -3.0, 1.15)
 
 	# 命中点下方自然滴落形成小型临时颜料滩（持续时间减半）
-	_spawn_puddle_at(global_position, true)
+	if dir_param != "up_fountain":
+		_spawn_puddle_at(global_position, true)
 	queue_free()
 
 func _on_land(is_temp: bool) -> void:
