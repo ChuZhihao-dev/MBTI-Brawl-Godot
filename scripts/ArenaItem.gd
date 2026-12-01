@@ -10,7 +10,8 @@ enum Kind {
 	PRISM_BLASTER,
 	SPEED_BOOTS,
 	AEGIS_SHIELD,
-	GRAVITY_VORTEX
+	GRAVITY_VORTEX,
+	WIND_BELL_WING
 }
 
 const ITEM_TEXTURES: Dictionary = {
@@ -49,6 +50,8 @@ static func get_kind_color(k: Kind) -> Color:
 			return Color("#3b82f6")
 		Kind.GRAVITY_VORTEX:
 			return Color("#ec4899")
+		Kind.WIND_BELL_WING:
+			return Color("#6ee7b7")
 	return Color.WHITE
 
 func _ready() -> void:
@@ -144,15 +147,16 @@ func _pickup(f: BaseFighter) -> void:
 		vfx.spawn_shockwave_ring(global_position, col, 12.0, 112.0, 0.28, 5.0)
 		vfx.spawn_hit_particles(global_position, col.lightened(0.25), 18, 280.0)
 
+	var is_forest: bool = GameManager.selected_stage == "firefly_grove"
 	match kind:
 		Kind.ENERGY_CRYSTAL:
 			f.ep = minf(100.0, f.ep + 45.0)
 			if vfx:
-				vfx.spawn_floating_text(f.global_position + Vector2(0.0, -112.0), "能量水晶 +45 EP!", col, 1.12)
+				vfx.spawn_floating_text(f.global_position + Vector2(0.0, -112.0), "琥珀露晶 +45 EP!" if is_forest else "能量水晶 +45 EP!", col, 1.12)
 		Kind.HEAL_FRUIT:
 			f.hp = mini(f.max_hp, f.hp + 25)
 			if vfx:
-				vfx.spawn_floating_text(f.global_position + Vector2(0.0, -112.0), "生命圣果 +25 HP!", col, 1.12)
+				vfx.spawn_floating_text(f.global_position + Vector2(0.0, -112.0), "林间浆果 +25 HP!" if is_forest else "生命圣果 +25 HP!", col, 1.12)
 		Kind.PLASMA_SABER:
 			f.equip_weapon("saber", 3)
 			if vfx:
@@ -177,6 +181,10 @@ func _pickup(f: BaseFighter) -> void:
 			_spawn_gravity_vortex(f)
 			if vfx:
 				vfx.spawn_floating_text(f.global_position + Vector2(0.0, -116.0), "引力黑洞投掷!!", col, 1.18)
+		Kind.WIND_BELL_WING:
+			f.apply_item_buff("glide", 6.0)
+			if vfx:
+				vfx.spawn_floating_text(f.global_position + Vector2(0.0, -116.0), "风铃花翼! 长按跳滑翔 6s", col, 1.16)
 	queue_free()
 
 func _spawn_gravity_vortex(owner_f: BaseFighter) -> void:
@@ -211,7 +219,8 @@ func _explode_bomb() -> void:
 				push_x = 1.0
 			f.take_damage(22, Vector2(push_x * 480.0, -340.0), null, false)
 			if vfx:
-				vfx.spawn_floating_text(f.global_position + Vector2(0.0, -118.0), "定时炸弹 BOOM!", Color("#fb923c"), 1.2)
+				var bomb_lbl: String = "爆裂松果 BOOM!" if GameManager.selected_stage == "firefly_grove" else "定时炸弹 BOOM!"
+				vfx.spawn_floating_text(f.global_position + Vector2(0.0, -118.0), bomb_lbl, Color("#fb923c"), 1.2)
 	queue_free()
 
 func _draw() -> void:
@@ -290,6 +299,23 @@ func _draw() -> void:
 			draw_circle(pos, 13.0, Color("#3b0764"))
 			draw_arc(pos, 18.0, _elapsed * 4.0, _elapsed * 4.0 + PI * 1.3, 18, Color("#f472b6"), 3.2, true)
 			draw_arc(pos, 23.0, -_elapsed * 3.0, -_elapsed * 3.0 + PI * 1.1, 18, Color("#c084fc"), 2.2, true)
+		Kind.WIND_BELL_WING:
+			# 风铃花翼：双翼薄荷青花瓣 + 暖金花蕊核心
+			draw_colored_polygon(PackedVector2Array([
+				pos + Vector2(-2.0, -4.0), pos + Vector2(-24.0, -16.0),
+				pos + Vector2(-20.0, 2.0), pos + Vector2(-4.0, 10.0)
+			]), Color("#34d399"))
+			draw_colored_polygon(PackedVector2Array([
+				pos + Vector2(2.0, -4.0), pos + Vector2(24.0, -16.0),
+				pos + Vector2(20.0, 2.0), pos + Vector2(4.0, 10.0)
+			]), Color("#34d399"))
+			draw_colored_polygon(PackedVector2Array([
+				pos + Vector2(-3.0, 2.0), pos + Vector2(-16.0, 14.0), pos + Vector2(-2.0, 12.0)
+			]), Color("#a7f3d0"))
+			draw_colored_polygon(PackedVector2Array([
+				pos + Vector2(3.0, 2.0), pos + Vector2(16.0, 14.0), pos + Vector2(2.0, 12.0)
+			]), Color("#a7f3d0"))
+			draw_circle(pos + Vector2(0.0, 2.0), 5.5, Color("#fde68a"))
 		_:
 			draw_circle(pos, 14.0, col)
 

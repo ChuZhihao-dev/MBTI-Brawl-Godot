@@ -60,6 +60,9 @@ var held_weapon: String = "" # "saber" / "hammer" / "blaster"
 var weapon_ammo: int = 0
 var speed_buff_timer: float = 0.0
 var aegis_buff_timer: float = 0.0
+var glide_buff_timer: float = 0.0
+var last_horiz_input: float = 0.0
+var last_up_held: bool = false
 
 var dash_timer: float = 0.0
 var dash_cd: float = 0.0
@@ -261,6 +264,8 @@ func get_active_buff_status() -> String:
 		parts.append("疾风 %.1fs" % speed_buff_timer)
 	if aegis_buff_timer > 0.0:
 		parts.append("圣盾 %.1fs" % aegis_buff_timer)
+	if glide_buff_timer > 0.0:
+		parts.append("花翼 %.1fs" % glide_buff_timer)
 	return " · ".join(parts)
 
 func equip_weapon(weapon_id: String, ammo: int) -> void:
@@ -276,6 +281,9 @@ func apply_item_buff(buff_id: String, duration: float) -> void:
 		aegis_buff_timer = maxf(aegis_buff_timer, duration)
 		shield_hp = 100.0
 		shield_broken_timer = 0.0
+	elif buff_id == "glide":
+		glide_buff_timer = maxf(glide_buff_timer, duration)
+		air_jumps_left = maxi(air_jumps_left, 1)
 	queue_redraw()
 
 func _trigger_held_weapon_bonus(is_heavy: bool) -> void:
@@ -368,6 +376,9 @@ func reset_for_new_round(spawn_pos: Vector2, keep_ep_ratio: float = 0.3) -> void
 	weapon_ammo = 0
 	speed_buff_timer = 0.0
 	aegis_buff_timer = 0.0
+	glide_buff_timer = 0.0
+	last_horiz_input = 0.0
+	last_up_held = false
 	hitstun_timer = 0.0
 	hit_flash_timer = 0.0
 	block_hit_timer = 0.0
@@ -715,6 +726,7 @@ func _physics_process(delta: float) -> void:
 	_tech_window_timer = maxf(0.0, _tech_window_timer - delta)
 	speed_buff_timer = maxf(0.0, speed_buff_timer - delta)
 	aegis_buff_timer = maxf(0.0, aegis_buff_timer - delta)
+	glide_buff_timer = maxf(0.0, glide_buff_timer - delta)
 	if hitstun_timer <= 0.0:
 		_wall_bounced_in_stun = false
 	if shield_broken_timer > 0.0:
@@ -807,6 +819,8 @@ func _physics_process(delta: float) -> void:
 	var guard_held: bool = bool(inp["guard_held"])
 	var up_pressed: bool = bool(inp["up_just"])
 	var up_held: bool = bool(inp["up_held"])
+	last_horiz_input = horiz
+	last_up_held = up_held
 
 	if paint_counter != null:
 		if paint_counter.active:
@@ -1036,10 +1050,13 @@ func _physics_process(delta: float) -> void:
 	elif shield_broken_timer <= 0.0:
 		shield_hp = minf(100.0, shield_hp + 16.0 * delta)
 
-	# 重力与移动碰撞（支持快落 1.65x 与空砸 1.35x 重力）
+	# 重力与移动碰撞（支持快落 1.65x、空砸 1.35x 与风铃花翼滑翔缓降）
 	if not is_on_floor():
-		var grav_mult: float = 1.65 if fast_falling else (1.35 if air_slamming else 1.0)
+		var is_gliding: bool = glide_buff_timer > 0.0 and last_up_held and velocity.y > 0.0 and not fast_falling and not air_slamming
+		var grav_mult: float = 1.65 if fast_falling else (1.35 if air_slamming else (0.28 if is_gliding else 1.0))
 		velocity.y += gravity_force * grav_mult * delta
+		if is_gliding:
+			velocity.y = minf(velocity.y, 175.0)
 	move_and_slide()
 
 	# 墙角弹墙（Wall Bounce）：高速受击撞到舞台左右边界时触发反弹连段机会

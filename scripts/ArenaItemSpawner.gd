@@ -68,24 +68,49 @@ func _process(delta: float) -> void:
 
 func _roll_random_kind() -> ArenaItem.Kind:
 	var roll: float = randf()
-	if roll < 0.15:
-		return ArenaItem.Kind.PLASMA_SABER
-	elif roll < 0.29:
-		return ArenaItem.Kind.HYPER_HAMMER
-	elif roll < 0.43:
-		return ArenaItem.Kind.PRISM_BLASTER
-	elif roll < 0.54:
-		return ArenaItem.Kind.SPEED_BOOTS
-	elif roll < 0.65:
-		return ArenaItem.Kind.AEGIS_SHIELD
-	elif roll < 0.75:
-		return ArenaItem.Kind.GRAVITY_VORTEX
-	elif roll < 0.85:
-		return ArenaItem.Kind.ENERGY_CRYSTAL
-	elif roll < 0.93:
-		return ArenaItem.Kind.HEAL_FRUIT
+	if GameManager.selected_stage == "firefly_grove":
+		# 萤火秘境：略微提升机动/拉扯道具（风铃花翼、疾风之靴、护盾、黑洞）权重，保持总强度期望一致
+		if roll < 0.11:
+			return ArenaItem.Kind.PLASMA_SABER
+		elif roll < 0.21:
+			return ArenaItem.Kind.HYPER_HAMMER
+		elif roll < 0.32:
+			return ArenaItem.Kind.PRISM_BLASTER
+		elif roll < 0.46:
+			return ArenaItem.Kind.SPEED_BOOTS
+		elif roll < 0.58:
+			return ArenaItem.Kind.WIND_BELL_WING
+		elif roll < 0.70:
+			return ArenaItem.Kind.AEGIS_SHIELD
+		elif roll < 0.82:
+			return ArenaItem.Kind.GRAVITY_VORTEX
+		elif roll < 0.90:
+			return ArenaItem.Kind.ENERGY_CRYSTAL
+		elif roll < 0.95:
+			return ArenaItem.Kind.HEAL_FRUIT
+		else:
+			return ArenaItem.Kind.TIME_BOMB
 	else:
-		return ArenaItem.Kind.TIME_BOMB
+		if roll < 0.14:
+			return ArenaItem.Kind.PLASMA_SABER
+		elif roll < 0.27:
+			return ArenaItem.Kind.HYPER_HAMMER
+		elif roll < 0.40:
+			return ArenaItem.Kind.PRISM_BLASTER
+		elif roll < 0.50:
+			return ArenaItem.Kind.SPEED_BOOTS
+		elif roll < 0.58:
+			return ArenaItem.Kind.WIND_BELL_WING
+		elif roll < 0.68:
+			return ArenaItem.Kind.AEGIS_SHIELD
+		elif roll < 0.78:
+			return ArenaItem.Kind.GRAVITY_VORTEX
+		elif roll < 0.87:
+			return ArenaItem.Kind.ENERGY_CRYSTAL
+		elif roll < 0.94:
+			return ArenaItem.Kind.HEAL_FRUIT
+		else:
+			return ArenaItem.Kind.TIME_BOMB
 
 func _pick_random_drop_pos(existing: Array[Node]) -> Vector2:
 	for _attempt in range(8):

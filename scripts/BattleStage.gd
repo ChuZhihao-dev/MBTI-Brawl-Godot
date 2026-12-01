@@ -18,6 +18,14 @@ var _practice_cooldowns := false
 var _practice_combat := false
 var _practice_behavior := 0
 var _practice_position := 0
+var _is_forest_stage := false
+var _top_platform: StaticBody2D
+var _top_plat_visual: Sprite2D
+var _top_plat_base_y: float = 282.0
+var _top_plat_visual_base: Vector2 = Vector2.ZERO
+var _top_plat_shake: float = 0.0
+var _top_plat_prev_riders: int = 0
+var _stage_fx_time: float = 0.0
 const PRACTICE_POSITIONS: Array[Vector2] = [Vector2(855.0, 945.0), Vector2(760.0, 1040.0), Vector2(1465.0, 1550.0)]
 
 @onready var camera: Camera2D = $SmashCamera2D
@@ -115,6 +123,8 @@ func _ready() -> void:
 		_play_round_intro()
 
 func _apply_stage_layout(stage_meta: Dictionary) -> void:
+	_is_forest_stage = String(stage_meta.get("atmo_theme", "sky")) == "forest"
+	_top_platform = get_node_or_null("PlatformTop") as StaticBody2D
 	var bg := get_node_or_null("Background") as TextureRect
 	var bg_path: String = String(stage_meta.get("bg_path", ""))
 	if bg and not bg_path.is_empty() and ResourceLoader.exists(bg_path):
@@ -126,7 +136,31 @@ func _apply_stage_layout(stage_meta: Dictionary) -> void:
 
 	for p in (stage_meta.get("platforms", []) as Array):
 		var pd: Dictionary = p as Dictionary
-		_configure_static_body(String(pd["node"]), pd["pos"] as Vector2, pd["size"] as Vector2)
+		var node_name: String = String(pd["node"])
+		var ppos: Vector2 = pd["pos"] as Vector2
+		if node_name == "PlatformTop":
+			_top_plat_base_y = ppos.y
+		_configure_static_body(node_name, ppos, pd["size"] as Vector2)
+
+	if _is_forest_stage and bg and bg.texture:
+		_setup_forest_top_platform_visual(bg.texture)
+
+func _setup_forest_top_platform_visual(stage_tex: Texture2D) -> void:
+	# 裁切原图中央藤蔓石板吊台区域，作为纯视觉节点独立震颤（不移动碰撞体，避免人物跟着抖动）
+	var tex_size := stage_tex.get_size()
+	var scale_ratio: float = 1800.0 / maxf(1.0, tex_size.x)
+	var region_rect := Rect2(726.0, 224.0, 462.0, 62.0)
+	_top_plat_visual = Sprite2D.new()
+	_top_plat_visual.name = "TopPlatformVisualFX"
+	_top_plat_visual.texture = stage_tex
+	_top_plat_visual.region_enabled = true
+	_top_plat_visual.region_rect = region_rect
+	_top_plat_visual.scale = Vector2(scale_ratio, scale_ratio)
+	_top_plat_visual.z_index = 1
+	var center_px := region_rect.position + region_rect.size * 0.5
+	_top_plat_visual_base = center_px * scale_ratio
+	_top_plat_visual.position = _top_plat_visual_base
+	add_child(_top_plat_visual)
 
 func _configure_static_body(node_name: String, body_pos: Vector2, body_size: Vector2) -> void:
 	var body := get_node_or_null(node_name) as StaticBody2D
@@ -268,6 +302,36 @@ func _spawn_fighter(fid: String, player_idx: int, spawn_pos: Vector2) -> BaseFig
 	fighter.load_fighter_sprites(fid)
 	fighter.ko_triggered.connect(_on_fighter_ko)
 	return fighter
+
+func _physics_process(delta: float) -> void:
+	if not _is_forest_stage or _top_platform == null:
+		return
+	_stage_fx_time += delta
+	var riders: int = 0
+	var top_surface_y: float = _top_plat_base_y - 8.0
+	for f in [p1, p2]:
+		if not is_instance_valid(f) or f.is_ko:
+			continue
+		if f.is_on_floor() and absf(f.global_position.x - _top_platform.position.x) <= 212.0 and absf(f.global_position.y - top_surface_y) <= 18.0:
+			riders += 1
+
+	# 碰撞体位置保持稳定，仅驱动吊台视觉节点产生受重微沉与震颤
+	if riders > _top_plat_prev_riders:
+		_top_plat_shake = 1.0
+	elif riders >= 2:
+		_top_plat_shake = maxf(_top_plat_shake, 0.55)
+	_top_plat_prev_riders = riders
+
+	_top_plat_shake = maxf(0.0, _top_plat_shake - delta * 2.8)
+	if _top_plat_visual:
+		var static_dip: float = 0.0 if riders == 0 else (3.5 if riders >= 2 else 2.0)
+		var jitter_x: float = sin(_stage_fx_time * 42.0) * 1.8 * _top_plat_shake
+		var jitter_y: float = absf(sin(_stage_fx_time * 28.0)) * 2.2 * _top_plat_shake
+		_top_plat_visual.position = _top_plat_visual_base + Vector2(jitter_x, static_dip + jitter_y)
+
+	var atmo := get_node_or_null("ArenaAtmosphereFX")
+	if atmo and atmo.has_method("set_top_platform_agitated"):
+		atmo.call("set_top_platform_agitated", riders > 0 and _top_plat_shake > 0.15)
 
 func _process(delta: float) -> void:
 	if practice_mode or match_ended or round_ending or not match_started:
