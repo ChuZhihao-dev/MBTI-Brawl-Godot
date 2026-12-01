@@ -5,6 +5,11 @@ const AIR_COMBO_SHEET = preload("res://assets/fighters/isfp/newframes/ultimate_1
 const UPDATED_STRIKE_SHEET = preload("res://assets/fighters/isfp/newframes/ultimate_16f_sheet_v3.png")
 const FOLLOW_UP_SHEET = preload("res://assets/fighters/isfp/newframes/ultimate_16f_sheet_v4.png")
 const CAGE_ART = preload("res://assets/fighters/isfp/newframes/ultimate_paint_rope_cage_concept.png")
+const STRIKE_BACKDROP = preload("res://assets/fighters/isfp/newframes/ultimate_strike_backdrops.png")
+const CANVAS_PAPER = preload("res://assets/fighters/isfp/newframes/ultimate_canvas_paper.png")
+const CANVAS_SPLATS = preload("res://assets/fighters/isfp/newframes/ultimate_canvas_splats.png")
+const CANVAS_SHADER = preload("res://shaders/isfp_ultimate_canvas.gdshader")
+const STRIKE_FRAMES: Array[int] = [7, 9, 10, 11, 12, 13]
 const CUTOUT = preload("res://shaders/cutout_white.gdshader")
 const FRAME_TICKS: Array[int] = [2, 3, 3, 3, 3, 4, 13, 4, 6, 5, 4, 3, 3, 9, 4, 14, 4]
 const STEP: float = 1.0 / 60.0
@@ -22,6 +27,7 @@ const FEET_Y: Array[float] = [327, 325, 325, 320, 318, 318, 318, 258, 246, 224, 
 @onready var player: AnimationPlayer = $AnimationPlayer
 
 var active := false
+var cinematic_locked := false
 var frame := 0
 var target: BaseFighter
 var pending_ko: BaseFighter
@@ -29,6 +35,9 @@ var overlay: Control
 var camera: Camera2D
 var cage: Sprite2D
 var launch_ghost: Sprite2D
+var strike_backdrop: Sprite2D
+var canvas_material: ShaderMaterial
+var backdrop_fighter_depths: Dictionary = {}
 var startup_target: BaseFighter
 var launch_origin: Vector2
 var launch_motion_start: float
@@ -61,6 +70,19 @@ func _ready() -> void:
 	cage.material = cage_material
 	cage.hide()
 	add_child(cage)
+
+	strike_backdrop = Sprite2D.new()
+	strike_backdrop.texture = CANVAS_PAPER
+	canvas_material = ShaderMaterial.new()
+	canvas_material.shader = CANVAS_SHADER
+	canvas_material.set_shader_parameter("slash_atlas", STRIKE_BACKDROP)
+	canvas_material.set_shader_parameter("paint_splats", CANVAS_SPLATS)
+	strike_backdrop.material = canvas_material
+	strike_backdrop.top_level = true
+	strike_backdrop.z_as_relative = false
+	strike_backdrop.z_index = 5
+	strike_backdrop.hide()
+	add_child(strike_backdrop)
 
 	var animation := Animation.new()
 	var track := animation.add_track(Animation.TYPE_VALUE)
@@ -97,7 +119,7 @@ func _ready() -> void:
 func start() -> void:
 	active = true
 	set_physics_process(true)
-	GameManager.begin_cinematic(self)
+	cinematic_locked = false
 	frame = 1
 	rope_progress = 0.0
 	startup_target = null
@@ -135,13 +157,14 @@ func start() -> void:
 
 func _exit_tree() -> void:
 	if active:
+		_hide_strike_backdrop()
 		_release_target()
 		GameManager.end_cinematic(self)
 
 func _physics_process(delta: float) -> void:
-	if GameManager.is_pause_menu_open:
+	if GameManager.is_pause_menu_open or (get_tree().paused and not cinematic_locked):
 		return
-	if is_instance_valid(camera) and camera.has_method("advance_cinematic"):
+	if cinematic_locked and is_instance_valid(camera) and camera.has_method("advance_cinematic"):
 		camera.advance_cinematic(delta)
 	if is_instance_valid(target):
 		target._update_hit_flash(delta)
@@ -149,6 +172,8 @@ func _physics_process(delta: float) -> void:
 		pending_ko._update_hit_flash(delta)
 	fighter.queue_redraw()
 	_tick_cinematic(delta)
+	if strike_backdrop.visible:
+		_fit_strike_backdrop()
 
 func _tick_cinematic(delta: float) -> void:
 	if fighter.is_ko or fighter.battle_locked or (frame >= 6 and not overlay.bursting and not is_instance_valid(target)):
@@ -226,6 +251,7 @@ func _position_pose() -> void:
 
 func _enter_frame() -> void:
 	overlay.begin_frame(frame)
+	_update_strike_backdrop()
 	queue_redraw()
 	match frame:
 		2:
@@ -239,6 +265,9 @@ func _enter_frame() -> void:
 			if not is_instance_valid(target):
 				finish()
 				return
+			cinematic_locked = true
+			GameManager.begin_cinematic(self)
+			_show_strike_backdrop()
 			_update_cage()
 			cage.show()
 		7:
@@ -268,10 +297,48 @@ func _enter_frame() -> void:
 		BURST_FRAME:
 			blow_started_at = player.current_animation_position
 
+func _update_strike_backdrop() -> void:
+	var index := STRIKE_FRAMES.find(frame)
+	if index >= 0:
+		canvas_material.set_shader_parameter("slash_count", index + 1)
+
+func _show_strike_backdrop() -> void:
+	for node in get_tree().get_nodes_in_group("fighters"):
+		var combatant := node as BaseFighter
+		if combatant != null:
+			backdrop_fighter_depths[combatant] = combatant.z_index
+			combatant.z_index = maxi(combatant.z_index, 12)
+	cage.z_index = 11
+	canvas_material.set_shader_parameter("slash_count", 0)
+	canvas_material.set_shader_parameter("burst_progress", 0.0)
+	canvas_material.set_shader_parameter("face_left", pose.flip_h)
+	_fit_strike_backdrop()
+	strike_backdrop.show()
+
+func _fit_strike_backdrop() -> void:
+	var viewport_rect := get_viewport_rect()
+	var screen_scale := viewport_rect.size / CANVAS_PAPER.get_size()
+	var screen_transform := Transform2D(0.0, screen_scale, 0.0, viewport_rect.get_center())
+	strike_backdrop.global_transform = get_canvas_transform().affine_inverse() * screen_transform
+	if is_instance_valid(overlay) and overlay.bursting:
+		canvas_material.set_shader_parameter("burst_progress",
+			clampf(overlay.shatter_age / overlay.shatter_duration, 0.0, 1.0))
+
+func _hide_strike_backdrop() -> void:
+	if is_instance_valid(strike_backdrop):
+		strike_backdrop.hide()
+	if is_instance_valid(cage):
+		cage.z_index = 4
+	for combatant in backdrop_fighter_depths:
+		if is_instance_valid(combatant):
+			combatant.z_index = backdrop_fighter_depths[combatant]
+	backdrop_fighter_depths.clear()
+
 func _break_cage() -> void:
 	var viewport_size := get_viewport_rect().size
 	var screen_position := get_canvas_transform() * cage.global_position
 	overlay.burst(screen_position / viewport_size)
+	canvas_material.set_shader_parameter("impact", overlay.burst_origin)
 	_release_target()
 	AudioManager.play_sfx("glass_shatter", -2.5)
 	GameManager.trigger_hitstop(4.0 * STEP)
@@ -283,7 +350,8 @@ func _leave_launch_ghost() -> void:
 	launch_ghost.material = pose.material
 	launch_ghost.flip_h = pose.flip_h
 	launch_ghost.top_level = true
-	launch_ghost.z_index = pose.z_index
+	launch_ghost.z_as_relative = false
+	launch_ghost.z_index = fighter.z_index + pose.z_index
 	add_child(launch_ghost)
 	launch_ghost.global_transform = pose.global_transform
 	launch_ghost.modulate = Color(0.45, 0.85, 1.0, 0.34)
@@ -315,7 +383,7 @@ func _find_target() -> BaseFighter:
 		var other := node as BaseFighter
 		if other == null or other == fighter or other.is_ko or other.battle_locked:
 			continue
-		if is_instance_valid(other.isfp_ultimate_owner) or other.invincible_timer > 0.0 or other.is_isfp_ultimate_invulnerable():
+		if is_instance_valid(other.isfp_ultimate_owner) or other.invincible_timer > 0.0:
 			continue
 		var gap := other.global_position - fighter.global_position
 		if gap.length() <= 260.0 and gap.x * fighter.facing >= -18.0:
@@ -364,7 +432,9 @@ func finish() -> void:
 	if not active:
 		return
 	active = false
+	cinematic_locked = false
 	set_physics_process(false)
+	_hide_strike_backdrop()
 	GameManager.end_cinematic(self)
 	_release_target()
 	_clear_launch_ghost()

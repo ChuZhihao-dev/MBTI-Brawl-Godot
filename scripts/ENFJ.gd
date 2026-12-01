@@ -228,7 +228,6 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 				else:
 					vfx.spawn_ghost(sprite, Color("#34d399"), 0.28)
 			global_position.x = clampf(global_position.x - facing * 105.0, 220.0, 1580.0)
-			invincible_timer = maxf(invincible_timer, 0.16)
 		elif dir == "forward":
 			callout = "疾风三连斩!"
 			velocity.x = facing * 260.0
@@ -317,12 +316,11 @@ func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 				var push_dir: float = signf(target.global_position.x - global_position.x)
 				if push_dir == 0.0:
 					push_dir = float(facing)
-				target.take_damage(shock_dmg, Vector2(push_dir * (310.0 + level * 60.0), -230.0), self, false, AttackPriority.SKILL)
+				target.take_damage(shock_dmg, Vector2(push_dir * (310.0 + level * 60.0), -230.0), self, false)
 
 func on_ultimate_cast() -> void:
 	# 耀光破阵斩（O/6）：全屏特写 + 蓄力后释放超大耀金圆弧斩波 + 贴身破阵重劈（补齐近身盲区）
 	AudioManager.play_sfx("ult_cast", -1.0)
-	invincible_timer = 0.85
 	can_hit_cancel = false
 	_pending_heavy.clear()
 	action_anim_state = "ultimate"
