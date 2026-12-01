@@ -2024,8 +2024,8 @@ func _spawn_isfp_puddle_at(pos: Vector2, enhanced: bool) -> void:
 		var oldest: Node = existing[0]
 		if is_instance_valid(oldest):
 			oldest.queue_free()
-	var land_y: float = PaintBlobProjectileScene.STAGE_GROUND_Y
-	for plat in PaintBlobProjectileScene.PLATFORMS:
+	var land_y: float = GameManager.get_stage_ground_y()
+	for plat in GameManager.get_stage_platforms():
 		var py: float = float(plat["top"])
 		var h_w: float = float(plat["half_w"])
 		var px: float = float(plat["center_x"])

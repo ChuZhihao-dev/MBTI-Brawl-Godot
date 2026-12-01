@@ -1,6 +1,7 @@
 extends Node2D
 
 const MATCH_DURATION: float = 99.0
+const GlowshroomBounceScript = preload("res://scripts/GlowshroomBounce.gd")
 
 var p1: BaseFighter
 var p2: BaseFighter
@@ -31,9 +32,13 @@ func _ready() -> void:
 	get_tree().paused = false
 	AudioManager.start_battle_bgm()
 
-	# 动态阳光丁达尔光束与飘浮光尘氛围
+	var stage_meta: Dictionary = GameManager.get_stage_meta()
+	_apply_stage_layout(stage_meta)
+
+	# 动态光束与氛围粒子（天空光尘 / 森林萤火虫）
 	var atmo := ArenaAtmosphereFX.new()
 	atmo.name = "ArenaAtmosphereFX"
+	atmo.theme = String(stage_meta.get("atmo_theme", "sky"))
 	add_child(atmo)
 
 	vfx = BattleVFX.new()
@@ -53,16 +58,15 @@ func _ready() -> void:
 	world_env.environment = env
 	add_child(world_env)
 
-	# 天空竞技场左右上升风柱弹射跳板
-	var left_geyser := WindGeyser.new()
-	left_geyser.name = "WindGeyserLeft"
-	left_geyser.position = Vector2(275.0, 554.0)
-	add_child(left_geyser)
-
-	var right_geyser := WindGeyser.new()
-	right_geyser.name = "WindGeyserRight"
-	right_geyser.position = Vector2(1525.0, 554.0)
-	add_child(right_geyser)
+	# 舞台左右弹跳机关（天空风柱 / 森林灵菇弹跳伞）
+	var bouncer_type: String = String(stage_meta.get("bouncer_type", "wind"))
+	var bouncers: Array = stage_meta.get("bouncers", []) as Array
+	for i in range(bouncers.size()):
+		var bpos: Vector2 = bouncers[i] as Vector2
+		var bouncer: Node2D = GlowshroomBounceScript.new() if bouncer_type == "glowshroom" else WindGeyser.new()
+		bouncer.name = ("Glowshroom" if bouncer_type == "glowshroom" else "WindGeyser") + ("Left" if i == 0 else "Right")
+		bouncer.position = bpos
+		add_child(bouncer)
 
 	# 中央顶层悬浮台随机道具与定时炸弹刷新器
 	if not practice_mode:
@@ -71,16 +75,15 @@ func _ready() -> void:
 		spawner.spawn_position = Vector2(900.0, 244.0)
 		add_child(spawner)
 
-	p1_spawn_pos = Vector2(580.0, 550.0)
-	p2_spawn_pos = Vector2(1210.0, 550.0)
+	var spawns: Array = stage_meta.get("spawns", [Vector2(580.0, 550.0), Vector2(1210.0, 550.0)]) as Array
+	p1_spawn_pos = spawns[0] as Vector2
+	p2_spawn_pos = spawns[1] as Vector2
 	var old_p1 := get_node_or_null("P1")
 	if old_p1:
-		p1_spawn_pos = old_p1.position
 		remove_child(old_p1)
 		old_p1.queue_free()
 	var old_p2 := get_node_or_null("P2")
 	if old_p2:
-		p2_spawn_pos = old_p2.position
 		remove_child(old_p2)
 		old_p2.queue_free()
 
@@ -110,6 +113,31 @@ func _ready() -> void:
 		match_started = true
 	else:
 		_play_round_intro()
+
+func _apply_stage_layout(stage_meta: Dictionary) -> void:
+	var bg := get_node_or_null("Background") as TextureRect
+	var bg_path: String = String(stage_meta.get("bg_path", ""))
+	if bg and not bg_path.is_empty() and ResourceLoader.exists(bg_path):
+		bg.texture = load(bg_path) as Texture2D
+
+	var ground_data: Dictionary = stage_meta.get("ground", {}) as Dictionary
+	if not ground_data.is_empty():
+		_configure_static_body("MainGround", ground_data["pos"] as Vector2, ground_data["size"] as Vector2)
+
+	for p in (stage_meta.get("platforms", []) as Array):
+		var pd: Dictionary = p as Dictionary
+		_configure_static_body(String(pd["node"]), pd["pos"] as Vector2, pd["size"] as Vector2)
+
+func _configure_static_body(node_name: String, body_pos: Vector2, body_size: Vector2) -> void:
+	var body := get_node_or_null(node_name) as StaticBody2D
+	if body == null:
+		return
+	body.position = body_pos
+	var col := body.get_node_or_null("CollisionShape2D") as CollisionShape2D
+	if col and col.shape is RectangleShape2D:
+		var rect := (col.shape as RectangleShape2D).duplicate() as RectangleShape2D
+		rect.size = body_size
+		col.shape = rect
 
 func _spawn_p2_ai(difficulty: String) -> void:
 	p2_ai = FighterAI.new()

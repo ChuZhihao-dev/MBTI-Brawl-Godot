@@ -13,6 +13,7 @@ var _breath_elapsed: float = 0.0
 @onready var random_btn: Button = $TopTools/RandomBtn
 @onready var top_tools: HBoxContainer = $TopTools
 var _mode_btn: Button
+var _stage_btn: Button
 @onready var back_btn: Button = $BottomDock/Actions/BackBtn
 @onready var start_fight_btn: Button = $BottomDock/Actions/StartFightBtn
 @onready var p1_panel: PanelContainer = $P1Panel
@@ -53,6 +54,12 @@ func _ready() -> void:
 	top_tools.add_child(_mode_btn)
 	_refresh_mode_btn()
 
+	_stage_btn = Button.new()
+	_stage_btn.custom_minimum_size = Vector2(178, 42)
+	_stage_btn.pressed.connect(_on_stage_toggle_pressed)
+	top_tools.add_child(_stage_btn)
+	_refresh_stage_btn()
+
 	_build_faction_roster()
 	_refresh_ui(0)
 
@@ -72,6 +79,20 @@ func _refresh_mode_btn() -> void:
 	else:
 		_mode_btn.text = "模式：双人 2P"
 		UIStyle.style_secondary_btn(_mode_btn, Color("#1e293b"))
+
+func _refresh_stage_btn() -> void:
+	if _stage_btn == null:
+		return
+	var meta: Dictionary = GameManager.get_stage_meta()
+	_stage_btn.text = "地图：%s" % String(meta.get("name", "天空竞技场"))
+	UIStyle.style_secondary_btn(_stage_btn, Color(String(meta.get("accent_color", "#0284c7"))))
+
+func _on_stage_toggle_pressed() -> void:
+	AudioManager.play_sfx("ui_click")
+	var order: Array[String] = GameManager.STAGE_ORDER
+	var idx: int = order.find(GameManager.selected_stage)
+	GameManager.selected_stage = order[(idx + 1) % order.size()]
+	_refresh_stage_btn()
 
 func _on_mode_toggle_pressed() -> void:
 	AudioManager.play_sfx("ui_click")

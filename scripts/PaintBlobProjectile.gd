@@ -23,18 +23,13 @@ var paint_colors: Array[Color] = [
 	Color("#84cc16")  # 活力青柠
 ]
 
-# 舞台地面高度与各层平台
-# 舞台地面上表面高度（580 - 24 = 556.0）与各层平台
-const STAGE_GROUND_Y: float = 556.0
-# 单向平台左、右、顶（平台顶部表面分别位于 412 - 8 = 404.0 与 282 - 8 = 274.0）
-const PLATFORMS: Array[Dictionary] = [
-	{"top": 404.0, "half_w": 160.0, "center_x": 561.0},
-	{"top": 404.0, "half_w": 160.0, "center_x": 1232.0},
-	{"top": 274.0, "half_w": 220.0, "center_x": 900.0}
-]
+var _ground_y: float = 556.0
+var _platforms: Array[Dictionary] = []
 
 func _ready() -> void:
 	z_index = 28
+	_ground_y = GameManager.get_stage_ground_y()
+	_platforms = GameManager.get_stage_platforms()
 	# 随蓄力时间略增颜料块大小
 	blob_radius = 12.0 + float(charge_level - 1) * 3.5
 	hit_radius = 22.0 + float(charge_level - 1) * 5.0
@@ -75,14 +70,14 @@ func _physics_process(delta: float) -> void:
 
 	# 2. 检测落地（主地面或平台顶部）
 	if velocity.y > 0.0 and dir_param != "up_fountain":
-		# 主地面检测 (Y ~ 580)
-		if prev_pos.y <= STAGE_GROUND_Y and global_position.y >= STAGE_GROUND_Y:
-			global_position.y = STAGE_GROUND_Y
+		# 主地面检测
+		if prev_pos.y <= _ground_y and global_position.y >= _ground_y:
+			global_position.y = _ground_y
 			_on_land(false)
 			return
 
 		# 平台顶部穿透与碰撞
-		for p in PLATFORMS:
+		for p in _platforms:
 			var py: float = float(p["top"])
 			var h_w: float = float(p["half_w"])
 			var px: float = float(p["center_x"])
@@ -138,8 +133,8 @@ func _spawn_puddle_at(pos: Vector2, temp: bool) -> void:
 			oldest.queue_free()
 
 	# 投射到底部最近地面或平台顶部基准线
-	var land_y: float = STAGE_GROUND_Y
-	for p in PLATFORMS:
+	var land_y: float = _ground_y
+	for p in _platforms:
 		var py: float = float(p["top"])
 		var h_w: float = float(p["half_w"])
 		var px: float = float(p["center_x"])

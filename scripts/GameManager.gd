@@ -4,6 +4,7 @@ const SETTINGS_PATH: String = "user://settings.cfg"
 
 var selected_p1: String = "enfj"
 var selected_p2: String = "infj"
+var selected_stage: String = "firefly_grove"
 var battle_mode: String = "pvp" # "pvp"、"ai" 或 "practice"
 var ai_difficulty: String = "normal" # "normal" 或 "hard"
 var hitstop_timer: float = 0.0
@@ -80,6 +81,43 @@ const FIGHTER_SCENES: Dictionary = {
 	"enfj": "res://scenes/ENFJ.tscn",
 	"isfp": "res://scenes/ISFP.tscn",
 	"infj": "res://scenes/INFJ.tscn"
+}
+
+const STAGE_ORDER: Array[String] = ["firefly_grove", "sky_colosseum"]
+
+const STAGES: Dictionary = {
+	"sky_colosseum": {
+		"id": "sky_colosseum",
+		"name": "天空竞技场",
+		"bg_path": "res://assets/stages/sky_colosseum.jpg",
+		"ground": {"pos": Vector2(900.0, 580.0), "size": Vector2(1420.0, 48.0)},
+		"platforms": [
+			{"node": "PlatformLeft", "pos": Vector2(561.0, 412.0), "size": Vector2(312.0, 16.0)},
+			{"node": "PlatformRight", "pos": Vector2(1232.0, 412.0), "size": Vector2(312.0, 16.0)},
+			{"node": "PlatformTop", "pos": Vector2(900.0, 282.0), "size": Vector2(314.0, 16.0)}
+		],
+		"spawns": [Vector2(580.0, 550.0), Vector2(1210.0, 550.0)],
+		"bouncers": [Vector2(275.0, 554.0), Vector2(1525.0, 554.0)],
+		"bouncer_type": "wind",
+		"atmo_theme": "sky",
+		"accent_color": "#0284c7"
+	},
+	"firefly_grove": {
+		"id": "firefly_grove",
+		"name": "萤火秘境",
+		"bg_path": "res://assets/stages/firefly_grove.png",
+		"ground": {"pos": Vector2(900.0, 545.0), "size": Vector2(1800.0, 48.0)},
+		"platforms": [
+			{"node": "PlatformLeft", "pos": Vector2(270.0, 281.0), "size": Vector2(540.0, 16.0)},
+			{"node": "PlatformRight", "pos": Vector2(1527.0, 281.0), "size": Vector2(546.0, 16.0)},
+			{"node": "PlatformTop", "pos": Vector2(900.0, 221.0), "size": Vector2(420.0, 16.0)}
+		],
+		"spawns": [Vector2(580.0, 515.0), Vector2(1210.0, 515.0)],
+		"bouncers": [Vector2(240.0, 521.0), Vector2(1560.0, 521.0)],
+		"bouncer_type": "glowshroom",
+		"atmo_theme": "forest",
+		"accent_color": "#059669"
+	}
 }
 
 # 已有精灵表角色的切帧配置（后续新增角色或导出 avatar_sheet.png 只需在此登记即可自动生效）
@@ -356,3 +394,30 @@ func get_action_key_label(action_name: String) -> String:
 			var code: Key = kev.physical_keycode if kev.physical_keycode != 0 else kev.keycode
 			return OS.get_keycode_string(code)
 	return "-"
+
+func get_stage_meta(stage_id: String = "") -> Dictionary:
+	var sid: String = selected_stage if stage_id.is_empty() else stage_id
+	if STAGES.has(sid):
+		return STAGES[sid] as Dictionary
+	return STAGES["sky_colosseum"] as Dictionary
+
+func get_stage_ground_y(stage_id: String = "") -> float:
+	var meta := get_stage_meta(stage_id)
+	var ground: Dictionary = meta["ground"] as Dictionary
+	var pos: Vector2 = ground["pos"] as Vector2
+	var sz: Vector2 = ground["size"] as Vector2
+	return pos.y - sz.y * 0.5
+
+func get_stage_platforms(stage_id: String = "") -> Array[Dictionary]:
+	var meta := get_stage_meta(stage_id)
+	var out: Array[Dictionary] = []
+	for p in (meta["platforms"] as Array):
+		var pd: Dictionary = p as Dictionary
+		var pos: Vector2 = pd["pos"] as Vector2
+		var sz: Vector2 = pd["size"] as Vector2
+		out.append({
+			"top": pos.y - sz.y * 0.5,
+			"half_w": sz.x * 0.5,
+			"center_x": pos.x
+		})
+	return out

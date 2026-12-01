@@ -6,13 +6,7 @@ class_name ArenaItemSpawner
 @export var spawn_interval_max: float = 9.5
 @export var max_concurrent_items: int = 2
 
-# 竞技场 4 个合法落点区域（主地面 + 左中右三层悬浮台，自动避开风柱）
-const DROP_ZONES: Array[Dictionary] = [
-	{"min_x": 335.0, "max_x": 1465.0, "y": 524.0, "weight": 0.44}, # 主舞台地面
-	{"min_x": 438.0, "max_x": 684.0, "y": 372.0, "weight": 0.20},  # 左侧中台
-	{"min_x": 1108.0, "max_x": 1356.0, "y": 372.0, "weight": 0.20},# 右侧中台
-	{"min_x": 774.0, "max_x": 1026.0, "y": 242.0, "weight": 0.16}  # 中央顶台
-]
+var _drop_zones: Array[Dictionary] = []
 
 var _timer: float = 4.5
 var _warning_timer: float = 0.0
@@ -21,6 +15,33 @@ var _next_pos: Vector2 = Vector2(900.0, 524.0)
 
 func _ready() -> void:
 	z_index = 18
+	_build_drop_zones()
+
+func _build_drop_zones() -> void:
+	var ground_y: float = GameManager.get_stage_ground_y() - 32.0
+	var meta: Dictionary = GameManager.get_stage_meta()
+	var ground: Dictionary = meta["ground"] as Dictionary
+	var g_pos: Vector2 = ground["pos"] as Vector2
+	var g_sz: Vector2 = ground["size"] as Vector2
+	var g_min_x: float = maxf(335.0, g_pos.x - g_sz.x * 0.5 + 140.0)
+	var g_max_x: float = minf(1465.0, g_pos.x + g_sz.x * 0.5 - 140.0)
+	_drop_zones = [
+		{"min_x": g_min_x, "max_x": g_max_x, "y": ground_y, "weight": 0.44}
+	]
+	var plats: Array[Dictionary] = GameManager.get_stage_platforms()
+	var weights: Array[float] = [0.20, 0.20, 0.16]
+	for i in range(plats.size()):
+		var p: Dictionary = plats[i]
+		var cx: float = float(p["center_x"])
+		var hw: float = maxf(60.0, float(p["half_w"]) - 42.0)
+		var py: float = float(p["top"]) - 32.0
+		var w: float = weights[i] if i < weights.size() else 0.16
+		_drop_zones.append({
+			"min_x": clampf(cx - hw, 120.0, 1680.0),
+			"max_x": clampf(cx + hw, 120.0, 1680.0),
+			"y": py,
+			"weight": w
+		})
 
 func _process(delta: float) -> void:
 	var active_items := get_tree().get_nodes_in_group("arena_items")
@@ -70,8 +91,8 @@ func _pick_random_drop_pos(existing: Array[Node]) -> Vector2:
 	for _attempt in range(8):
 		var z_roll: float = randf()
 		var acc: float = 0.0
-		var chosen: Dictionary = DROP_ZONES[0]
-		for z in DROP_ZONES:
+		var chosen: Dictionary = _drop_zones[0]
+		for z in _drop_zones:
 			acc += float(z["weight"])
 			if z_roll <= acc:
 				chosen = z
@@ -84,7 +105,7 @@ func _pick_random_drop_pos(existing: Array[Node]) -> Vector2:
 				break
 		if not too_close:
 			return cand
-	return Vector2(randf_range(380.0, 1420.0), 524.0)
+	return Vector2(randf_range(380.0, 1420.0), float(_drop_zones[0]["y"]))
 
 func _spawn_item() -> void:
 	var item := ArenaItem.new()
