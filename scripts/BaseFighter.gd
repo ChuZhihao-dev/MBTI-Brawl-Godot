@@ -55,6 +55,12 @@ var air_slamming: bool = false
 var _tech_window_timer: float = 0.0
 var _wall_bounced_in_stun: bool = false
 
+# 竞技场道具与手持武器系统（全角色通用）
+var held_weapon: String = "" # "saber" / "hammer" / "blaster"
+var weapon_ammo: int = 0
+var speed_buff_timer: float = 0.0
+var aegis_buff_timer: float = 0.0
+
 var dash_timer: float = 0.0
 var dash_cd: float = 0.0
 var dash_dir: int = 1
@@ -229,9 +235,92 @@ func spawn_slash_arc(start_deg: float, end_deg: float, radius: float, color: Col
 		vfx.spawn_slash_arc(global_position + Vector2(facing * 20.0, -56.0), start_deg, end_deg, radius, color, duration, facing)
 
 func get_active_buff_status() -> String:
+	var parts: Array[String] = []
 	if shield_broken_timer > 0.0:
-		return "破防眩晕 %.1fs" % shield_broken_timer
-	return ""
+		parts.append("破防眩晕 %.1fs" % shield_broken_timer)
+	if held_weapon != "" and weapon_ammo > 0:
+		var w_label: String = "光束剑" if held_weapon == "saber" else ("雷霆锤" if held_weapon == "hammer" else "激光枪")
+		parts.append("%s x%d" % [w_label, weapon_ammo])
+	if speed_buff_timer > 0.0:
+		parts.append("疾风 %.1fs" % speed_buff_timer)
+	if aegis_buff_timer > 0.0:
+		parts.append("圣盾 %.1fs" % aegis_buff_timer)
+	return " · ".join(parts)
+
+func equip_weapon(weapon_id: String, ammo: int) -> void:
+	held_weapon = weapon_id
+	weapon_ammo = maxi(1, ammo)
+	queue_redraw()
+
+func apply_item_buff(buff_id: String, duration: float) -> void:
+	if buff_id == "speed":
+		speed_buff_timer = maxf(speed_buff_timer, duration)
+		air_jumps_left = maxi(air_jumps_left, 2)
+	elif buff_id == "aegis":
+		aegis_buff_timer = maxf(aegis_buff_timer, duration)
+		shield_hp = 100.0
+		shield_broken_timer = 0.0
+	queue_redraw()
+
+func _trigger_held_weapon_bonus(is_heavy: bool) -> void:
+	if held_weapon == "" or weapon_ammo <= 0:
+		return
+	var w := held_weapon
+	weapon_ammo -= 1
+	if weapon_ammo <= 0:
+		held_weapon = ""
+	var vfx := BattleVFX.get_current(get_tree())
+
+	if w == "saber":
+		# 光束剑：超长距离青金斩击波 + 额外伤害与击飞
+		AudioManager.play_sfx("skill_wave", -2.5, 1.32)
+		spawn_slash_arc(-95.0, 75.0, 158.0, Color("#22d3ee"), 0.18)
+		if vfx:
+			vfx.spawn_hit_particles(global_position + Vector2(facing * 90.0, -54.0), Color("#67e8f9"), 10, 260.0)
+		for node in get_tree().get_nodes_in_group("fighters"):
+			if node == self or not (node is BaseFighter):
+				continue
+			var t := node as BaseFighter
+			if t.is_ko:
+				continue
+			var dx: float = (t.global_position.x - global_position.x) * float(facing)
+			var dy: float = absf(t.global_position.y - global_position.y)
+			if dx >= -16.0 and dx <= 178.0 and dy <= 88.0:
+				t.take_damage(9 if not is_heavy else 12, Vector2(facing * 360.0, -210.0), self, false)
+	elif w == "hammer":
+		# 雷霆巨锤：重砸震地裂纹 + 强力击飞与高额破盾
+		AudioManager.play_sfx("hit_heavy", -1.0, 0.76)
+		GameManager.trigger_shake(11.0, 0.20, Vector2(float(facing), 0.6))
+		if vfx:
+			vfx.spawn_ground_crack(global_position + Vector2(facing * 72.0, 0.0), 125.0, Color("#ef4444"))
+			vfx.spawn_shockwave_ring(global_position + Vector2(facing * 72.0, -24.0), Color("#ef4444"), 16.0, 145.0, 0.28, 6.0)
+		for node in get_tree().get_nodes_in_group("fighters"):
+			if node == self or not (node is BaseFighter):
+				continue
+			var t := node as BaseFighter
+			if t.is_ko:
+				continue
+			var dx: float = (t.global_position.x - global_position.x) * float(facing)
+			var dy: float = absf(t.global_position.y - global_position.y)
+			if dx >= -20.0 and dx <= 156.0 and dy <= 96.0:
+				if t.guarding:
+					t.shield_hp = maxf(0.0, t.shield_hp - 36.0)
+				t.take_damage(15, Vector2(facing * 520.0, -370.0), self, false)
+	elif w == "blaster":
+		# 棱镜激光枪：射出高速穿透激光弹
+		AudioManager.play_sfx("skill_wave", -3.0, 1.55)
+		var bolt := SwordWaveProjectile.new()
+		bolt.owner_fighter = self
+		bolt.velocity = Vector2(facing * 920.0, 0.0)
+		bolt.damage = 10
+		bolt.knockback = Vector2(facing * 260.0, -110.0)
+		bolt.tint_color = Color("#c084fc")
+		bolt.wave_scale = 0.75
+		bolt.max_lifetime = 0.85
+		bolt.global_position = global_position + Vector2(facing * 46.0, -56.0)
+		get_parent().add_child(bolt)
+		if vfx:
+			vfx.spawn_shockwave_ring(global_position + Vector2(facing * 42.0, -56.0), Color("#a855f7"), 6.0, 44.0, 0.16, 3.0)
 
 func reset_for_new_round(spawn_pos: Vector2, keep_ep_ratio: float = 0.3) -> void:
 	if paint_counter != null:
@@ -257,6 +346,10 @@ func reset_for_new_round(spawn_pos: Vector2, keep_ep_ratio: float = 0.3) -> void
 	air_slamming = false
 	_tech_window_timer = 0.0
 	_wall_bounced_in_stun = false
+	held_weapon = ""
+	weapon_ammo = 0
+	speed_buff_timer = 0.0
+	aegis_buff_timer = 0.0
 	hitstun_timer = 0.0
 	hit_flash_timer = 0.0
 	block_hit_timer = 0.0
@@ -490,10 +583,12 @@ func _get_effective_move_speed() -> float:
 	var spd: float = move_speed
 	if paint_slow_timer > 0.0:
 		spd *= paint_slow_mult
+	if speed_buff_timer > 0.0:
+		spd *= 1.32
 	return spd
 
 func _get_attack_speed_mult() -> float:
-	return 1.0
+	return 1.20 if speed_buff_timer > 0.0 else 1.0
 
 func _get_melee_range_bonus() -> float:
 	return 0.0
@@ -598,6 +693,8 @@ func _physics_process(delta: float) -> void:
 	attack_buffer_timer = maxf(0.0, attack_buffer_timer - delta)
 	parry_window_timer = maxf(0.0, parry_window_timer - delta)
 	_tech_window_timer = maxf(0.0, _tech_window_timer - delta)
+	speed_buff_timer = maxf(0.0, speed_buff_timer - delta)
+	aegis_buff_timer = maxf(0.0, aegis_buff_timer - delta)
 	if hitstun_timer <= 0.0:
 		_wall_bounced_in_stun = false
 	if shield_broken_timer > 0.0:
@@ -800,8 +897,10 @@ func _physics_process(delta: float) -> void:
 					attack_buffer_timer = 0.0
 					if attack_buffer_type == "light":
 						_perform_light_attack()
+						_trigger_held_weapon_bonus(false)
 					else:
 						_perform_heavy_attack()
+						_trigger_held_weapon_bonus(true)
 				elif dash_ghost_timer <= 0.0 and not _uses_isfp_dash_sheet():
 					dash_ghost_timer = 0.042
 					var vfx := BattleVFX.get_current(get_tree())
@@ -873,8 +972,10 @@ func _physics_process(delta: float) -> void:
 			attack_buffer_timer = 0.0
 			if attack_buffer_type == "light":
 				_perform_light_attack()
+				_trigger_held_weapon_bonus(false)
 			else:
 				_perform_heavy_attack()
+				_trigger_held_weapon_bonus(true)
 	else:
 		guarding = false
 		# 空中受击方向影响（DI）：受击硬直时按左右方向微调击飞轨迹
@@ -888,7 +989,8 @@ func _physics_process(delta: float) -> void:
 
 	# 护盾耐久消耗与自动恢复
 	if guarding:
-		shield_hp = maxf(0.0, shield_hp - 18.0 * delta)
+		if aegis_buff_timer <= 0.0:
+			shield_hp = maxf(0.0, shield_hp - 18.0 * delta)
 		if shield_hp <= 0.0:
 			_trigger_shield_break()
 	elif shield_broken_timer <= 0.0:
@@ -1434,8 +1536,8 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 	var counter_hit: bool = is_instance_valid(attacker) and attacker.paint_counter != null and attacker.paint_counter.applying_pulse
 	var counter_finisher: bool = counter_hit and attacker.paint_counter.finishing_pulse
 	var paint_combo: bool = is_ultimate and is_instance_valid(attacker) and isfp_ultimate_owner == attacker
-	var eff_amount: int = amount
-	var eff_kb: Vector2 = knockback
+	var eff_amount: int = maxi(1, int(round(float(amount) * 0.65))) if aegis_buff_timer > 0.0 else amount
+	var eff_kb: Vector2 = knockback * (0.78 if aegis_buff_timer > 0.0 else 1.0)
 	var vfx := BattleVFX.get_current(get_tree())
 	var hit_pos: Vector2 = global_position + Vector2(0.0, -52.0)
 	var from_front: bool = attacker == null or int(signf(attacker.global_position.x - global_position.x)) == facing
@@ -1622,6 +1724,31 @@ func _draw() -> void:
 		var streak_col := Color("#fde047", 0.72) if air_slamming else Color("#e2e8f0", 0.48)
 		draw_line(Vector2(-24.0, -86.0), Vector2(-24.0, -124.0), streak_col, 2.5)
 		draw_line(Vector2(24.0, -86.0), Vector2(24.0, -124.0), streak_col, 2.5)
+
+	# 圣盾核心：六边形护体光环
+	if aegis_buff_timer > 0.0 and not is_ko:
+		var hex := PackedVector2Array()
+		for i in range(7):
+			var a: float = _breath_time * 1.4 + TAU * float(i % 6) / 6.0
+			hex.append(Vector2(cos(a) * 52.0, -56.0 + sin(a) * 58.0))
+		draw_polyline(hex, Color(0.23, 0.51, 0.96, 0.55 + sin(_breath_time * 8.0) * 0.18), 3.0, true)
+
+	# 手持竞技场武器浮标 + 剩余次数点
+	if held_weapon != "" and weapon_ammo > 0 and not is_ko:
+		var w_pos := Vector2(float(facing) * 34.0, -96.0 + sin(_breath_time * 5.2) * 4.0)
+		var w_col := Color("#22d3ee") if held_weapon == "saber" else (Color("#ef4444") if held_weapon == "hammer" else Color("#a855f7"))
+		draw_circle(w_pos, 15.0, Color(w_col.r, w_col.g, w_col.b, 0.24))
+		draw_arc(w_pos, 15.0, 0.0, TAU, 18, w_col, 2.2, true)
+		if held_weapon == "saber":
+			draw_line(w_pos + Vector2(-7.0, 7.0), w_pos + Vector2(8.0, -8.0), Color("#ecfeff"), 3.6, true)
+		elif held_weapon == "hammer":
+			draw_line(w_pos + Vector2(-6.0, 8.0), w_pos + Vector2(4.0, -4.0), Color("#fde047"), 3.0, true)
+			draw_rect(Rect2(w_pos + Vector2(-2.0, -9.0), Vector2(12.0, 8.0)), Color("#ef4444"), true)
+		else:
+			draw_rect(Rect2(w_pos + Vector2(-9.0, -4.0), Vector2(18.0, 7.0)), Color("#c084fc"), true)
+		for i in range(weapon_ammo):
+			var px: float = w_pos.x - float(weapon_ammo - 1) * 4.5 + float(i) * 9.0
+			draw_circle(Vector2(px, w_pos.y + 21.0), 3.0, w_col)
 
 func _on_hitbox_area_entered(area: Area2D) -> void:
 	var target = area.owner
