@@ -13,7 +13,6 @@ var _combo_reset_timer: float = 0.0
 
 # 延迟发射与重击挥砍帧同步队列
 var _pending_waves: Array[Dictionary] = []
-var _pending_heavy: Dictionary = {}
 var _aura_sprite: Sprite2D
 
 func _ready() -> void:
@@ -69,7 +68,6 @@ func reset_for_new_round(spawn_pos: Vector2, keep_ep_ratio: float = 0.3) -> void
 	_combo_count = 0
 	_combo_reset_timer = 0.0
 	_pending_waves.clear()
-	_pending_heavy.clear()
 	if _aura_sprite:
 		_aura_sprite.visible = false
 	super.reset_for_new_round(spawn_pos, keep_ep_ratio)
@@ -97,14 +95,8 @@ func _physics_process(delta: float) -> void:
 
 	# 受击或战败时取消未挥出的重击前摇与待发剑气
 	if hitstun_timer > 0.0 or is_ko or battle_locked:
-		_pending_heavy.clear()
 		if hitstun_timer > 0.0 or is_ko:
 			_pending_waves.clear()
-	elif not _pending_heavy.is_empty():
-		_pending_heavy["delay"] = float(_pending_heavy["delay"]) - delta
-		if float(_pending_heavy["delay"]) <= 0.0:
-			_execute_heavy_strike(_pending_heavy)
-			_pending_heavy.clear()
 
 	# 处理延迟发射的剑气 / 大招斩波
 	if not _pending_waves.is_empty() and not is_ko and not battle_locked:
@@ -141,7 +133,6 @@ func _perform_light_attack() -> void:
 	action_anim_timer = (0.26 if step_num < 5 else 0.34) / spd
 	_play_anim(state_name, true)
 	trigger_squash(1.14, 0.90)
-	spawn_slash_arc(-75.0 if idx % 2 == 0 else 65.0, 52.0 if idx % 2 == 0 else -75.0, 96.0 + idx * 4.0, Color("#fde047") if step_num == 5 else Color("#6ee7b7"), 0.14, 24.0)
 
 	# 空中保留水平惯性并微幅滞空托举；地面小幅踏步前压
 	if is_on_floor():
@@ -155,13 +146,20 @@ func _perform_light_attack() -> void:
 	var dmg: int = 7 + (2 if step_num >= 4 else 0) + (1 if aura_buff_timer > 0.0 else 0)
 	var kb_y: float = -210.0 if step_num == 5 else (-110.0 - step_num * 10.0)
 	var kb := Vector2(facing * (210.0 + step_num * 28.0), kb_y)
-	var hit: bool = _perform_melee(dmg, kb, false, 102.0 + float(idx) * 3.0)
+	_queue_basic_strike(6, 9, 4 if step_num == 5 else 2,
+		_resolve_light_strike.bind(dmg, kb, 102.0 + float(idx) * 3.0, step_num))
+
+func _resolve_light_strike(damage: int, knockback: Vector2, reach: float, step_num: int) -> bool:
+	var idx := step_num - 1
+	spawn_slash_arc(-75.0 if idx % 2 == 0 else 65.0, 52.0 if idx % 2 == 0 else -75.0, 96.0 + idx * 4.0, Color("#fde047") if step_num == 5 else Color("#6ee7b7"), 0.14, 24.0)
+	var hit := _perform_melee(damage, knockback, false, reach)
 	if hit:
-		can_hit_cancel = true
+		can_hit_cancel = step_num < LIGHT_STATES.size()
 		if step_num >= 3:
 			var vfx := BattleVFX.get_current(get_tree())
 			if vfx:
 				vfx.spawn_floating_text(global_position + Vector2(facing * 36.0, -104.0), "%d HIT!" % step_num, Color("#fde047") if step_num == 5 else Color("#6ee7b7"), 0.96)
+	return hit
 
 func _perform_heavy_attack() -> void:
 	var idx: int = _pick_non_repeating_idx(HEAVY_STATES.size(), _last_heavy_idx)
@@ -185,27 +183,23 @@ func _perform_heavy_attack() -> void:
 	AudioManager.play_sfx("swing_heavy", -3.5, randf_range(0.92, 1.04))
 
 	# 延迟 0.11s 在重击真正挥砍落刀瞬间触发刀光与判定，对齐 5 帧动作节奏
-	_pending_heavy = {
-		"delay": 0.11 / spd,
-		"idx": idx,
-		"dmg": 13 + idx + (2 if aura_buff_timer > 0.0 else 0),
-		"kb": Vector2(facing * (360.0 + idx * 40.0), -220.0 - idx * 20.0)
-	}
+	var damage := 13 + idx + (2 if aura_buff_timer > 0.0 else 0)
+	var knockback := Vector2(facing * (360.0 + idx * 40.0), -220.0 - idx * 20.0)
+	_queue_basic_strike(7, 15, 3, _execute_heavy_strike.bind(idx, damage, knockback))
 
-func _execute_heavy_strike(cfg: Dictionary) -> void:
-	var idx: int = int(cfg["idx"])
+func _execute_heavy_strike(idx: int, damage: int, knockback: Vector2) -> bool:
 	trigger_squash(1.24, 0.82)
 	spawn_slash_arc(-135.0 if idx != 2 else 82.0, 58.0 if idx != 2 else -105.0, 132.0, Color("#fde047"), 0.22, 38.0)
-	var hit: bool = _perform_melee(int(cfg["dmg"]), cfg["kb"] as Vector2, true, 130.0)
+	var hit := _perform_melee(damage, knockback, true, 130.0)
 	if hit:
 		var vfx := BattleVFX.get_current(get_tree())
 		if vfx:
 			vfx.spawn_floating_text(global_position + Vector2(facing * 42.0, -116.0), HEAVY_CALLOUTS[idx], Color("#fde047"), 1.05)
+	return hit
 
 func on_charge_skill_release(slot: String, level: int, dir: String) -> void:
 	var vfx := BattleVFX.get_current(get_tree())
 	can_hit_cancel = false
-	_pending_heavy.clear()
 	if slot == "skill1":
 		# 三连剑气（U/4）：三档蓄力 + ↑↓←→ 方向派生，按第 11/14/17 帧节奏连发三道圆弧剑气
 		skill1_cd = 2.6 if aura_buff_timer <= 0.0 else 2.0
@@ -322,7 +316,6 @@ func on_ultimate_cast() -> void:
 	# 耀光破阵斩（O/6）：全屏特写 + 蓄力后释放超大耀金圆弧斩波 + 贴身破阵重劈（补齐近身盲区）
 	AudioManager.play_sfx("ult_cast", -1.0)
 	can_hit_cancel = false
-	_pending_heavy.clear()
 	action_anim_state = "ultimate"
 	action_anim_timer = 0.78
 	_play_anim("ultimate", true)

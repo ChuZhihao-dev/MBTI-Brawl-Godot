@@ -84,10 +84,10 @@ func _process_blink_dash(delta: float) -> void:
 			attack_buffer_timer = 0.0
 			if attack_buffer_type == "light":
 				_perform_light_attack()
-				_trigger_held_weapon_bonus(false)
+				_weapon_strike = "light"
 			else:
 				_perform_heavy_attack()
-				_trigger_held_weapon_bonus(true)
+				_weapon_strike = "heavy"
 
 func get_active_buff_status() -> String:
 	var parts: Array[String] = []
@@ -196,14 +196,9 @@ func _perform_light_attack() -> void:
 		AudioManager.play_sfx("swing_light", -5.0, 1.04 + float(_combo_count) * 0.07)
 		if is_on_floor():
 			velocity.x = facing * (135.0 if _combo_count < 3 else 180.0)
-		var arc_col: Color = Color("#fde047") if _combo_count == 3 else SURFACE_COLOR.lightened(0.25)
-		spawn_slash_arc(-75.0 if _combo_count != 2 else 65.0, 55.0 if _combo_count != 2 else -70.0, 96.0 + float(_combo_count) * 10.0, arc_col, 0.16)
 		var kb: Vector2 = Vector2(facing * (190.0 if _combo_count < 3 else 330.0), -110.0 if _combo_count < 3 else -180.0)
-		var hit: bool = _perform_melee(7 + _combo_count, kb, _combo_count == 3, 114.0 + float(_combo_count) * 8.0)
-		if hit and _combo_count < 3:
-			can_hit_cancel = true
-		if dual_persona_timer > 0.0 and _combo_count == 3:
-			_spawn_behind_rift(6)
+		_queue_basic_strike(8, 10, 6 if _combo_count == 3 else 4,
+			_resolve_light_strike.bind(7 + _combo_count, kb, 114.0 + float(_combo_count) * 8.0, _combo_count, 6 if dual_persona_timer > 0.0 else 0))
 	else:
 		# 【里 · 洞察态】高速 3 段空间切裂斩，第 3 段在对手身后补出延迟「空间裂隙」！
 		basic_cd = (0.21 if _combo_count < 3 else 0.36) / spd
@@ -213,13 +208,21 @@ func _perform_light_attack() -> void:
 		_play_anim(sh_name, true)
 		trigger_squash(1.16, 0.88)
 		AudioManager.play_sfx("swing_light", -4.5, 1.22 + float(_combo_count) * 0.08)
-		spawn_slash_arc(-105.0, 50.0, 108.0 + float(_combo_count) * 8.0, SHADOW_COLOR.lightened(0.22), 0.15)
 		var kb2: Vector2 = Vector2(facing * (170.0 if _combo_count < 3 else 250.0), -130.0 if _combo_count < 3 else -220.0)
-		var hit2: bool = _perform_melee(8 + _combo_count, kb2, _combo_count == 3, 122.0)
-		if hit2 and _combo_count < 3:
-			can_hit_cancel = true
-		if _combo_count == 3:
-			_spawn_behind_rift(9)
+		_queue_basic_strike(7, 10, 6 if _combo_count == 3 else 4,
+			_resolve_light_strike.bind(8 + _combo_count, kb2, 122.0, _combo_count, 9))
+
+func _resolve_light_strike(damage: int, knockback: Vector2, reach: float, step: int, rift_damage: int) -> bool:
+	if stance == Stance.SURFACE:
+		var color := Color("#fde047") if step == 3 else SURFACE_COLOR.lightened(0.25)
+		spawn_slash_arc(-75.0 if step != 2 else 65.0, 55.0 if step != 2 else -70.0, 96.0 + step * 10.0, color, 0.16)
+	else:
+		spawn_slash_arc(-105.0, 50.0, 108.0 + step * 8.0, SHADOW_COLOR.lightened(0.22), 0.15)
+	var hit := _perform_melee(damage, knockback, step == 3, reach)
+	can_hit_cancel = hit and step < 3
+	if step == 3 and rift_damage > 0:
+		_spawn_behind_rift(rift_damage)
+	return hit
 
 func _perform_heavy_attack() -> void:
 	_combo_count = 0
@@ -247,7 +250,7 @@ func _perform_heavy_attack() -> void:
 			GameManager.trigger_hitstop(0.08)
 			if vfx:
 				vfx.spawn_floating_text(global_position + Vector2(0.0, -116.0), "棱镜折射! +14 EP", Color("#fde047"), 1.16)
-		_perform_melee(12, Vector2(facing * 360.0, -220.0), true, 134.0)
+		_queue_basic_strike(10, 14, 3, _perform_melee.bind(12, Vector2(facing * 360.0, -220.0), true, 134.0))
 		if dual_persona_timer > 0.0:
 			_spawn_gravity_prism()
 	else:
@@ -255,9 +258,13 @@ func _perform_heavy_attack() -> void:
 		action_anim_state = "heavy_shadow"
 		_play_anim("heavy_shadow", true)
 		AudioManager.play_sfx("skill_wave", -3.0, 0.92)
-		_spawn_gravity_prism()
-		if dual_persona_timer > 0.0:
-			_reflect_nearby_projectiles(global_position + Vector2(facing * 56.0, -52.0), 120.0)
+		_queue_basic_strike(10, 14, 3, _release_shadow_heavy)
+
+func _release_shadow_heavy() -> bool:
+	_spawn_gravity_prism()
+	if dual_persona_timer > 0.0:
+		_reflect_nearby_projectiles(global_position + Vector2(facing * 56.0, -52.0), 120.0)
+	return false
 
 func _reflect_nearby_projectiles(center: Vector2, rad: float) -> bool:
 	var reflected: bool = false

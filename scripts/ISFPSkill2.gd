@@ -361,7 +361,7 @@ func _step(input: Dictionary) -> bool:
 			if ticks == UP_DASH_TICKS[0] + UP_DASH_TICKS[1]:
 				AudioManager.play_sfx("swing_heavy", -4.0, 1.22)
 			if frame in [3, 4, 5] and not _up_dash_connected:
-				_up_dash_connected = fighter._check_isfp_attack_box(Rect2(-12.0, -145.0, 122.0, 110.0), 13,
+				_up_dash_connected = fighter._check_attack_box(Rect2(-12.0, -145.0, 122.0, 110.0), 13,
 					Vector2(220.0 * fighter.facing, lerpf(-380.0, -620.0, lunge_charge_ratio)))
 			if not player.is_playing():
 				finish()
@@ -400,7 +400,7 @@ func _step(input: Dictionary) -> bool:
 			if frame >= 5 and frame <= 7 and not lunge_connected:
 				var dmg := int(round(lerpf(12.0, 24.0, lunge_charge_ratio)))
 				var kb := Vector2(lerpf(320.0, 520.0, lunge_charge_ratio) * fighter.facing, lerpf(-140.0, -240.0, lunge_charge_ratio))
-				lunge_connected = fighter._check_isfp_attack_box(Rect2(-8.0, -110.0, 116.0, 75.0), dmg, kb)
+				lunge_connected = fighter._check_attack_box(Rect2(-8.0, -110.0, 116.0, 75.0), dmg, kb)
 			if not player.is_playing():
 				finish()
 				return false

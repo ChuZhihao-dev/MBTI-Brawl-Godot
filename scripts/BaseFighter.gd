@@ -133,6 +133,15 @@ var current_attack_knockback: Vector2 = Vector2.ZERO
 var current_attack_is_ult: bool = false
 
 var _melee_contacts: Dictionary = {}
+const COMBAT_FRAME := 1.0 / 60.0
+const COMBAT_INPUT_BUFFER := 5.0 * COMBAT_FRAME
+var _basic_strike: Callable
+var _basic_startup := 0.0
+var _basic_recovery := 0.0
+var _basic_whiff_extra := 0.0
+var _basic_blocked := false
+var _weapon_strike := ""
+var _combat_buffer: Dictionary = {}
 var hitbox_active_timer: float = 0.0
 
 # 记录 BaseFighter 初始默认的 Hitbox 尺寸与偏移（供未定制角色的普攻使用）
@@ -347,6 +356,9 @@ func _trigger_held_weapon_bonus(is_heavy: bool) -> void:
 			vfx.spawn_shockwave_ring(global_position + Vector2(facing * 42.0, -56.0), Color("#a855f7"), 6.0, 44.0, 0.16, 3.0)
 
 func reset_for_new_round(spawn_pos: Vector2, keep_ep_ratio: float = 0.3) -> void:
+	_weapon_strike = ""
+	_basic_strike = Callable()
+	_combat_buffer.clear()
 	_end_ink_field()
 	_ink_field_owner = null
 	if paint_counter != null:
@@ -662,6 +674,7 @@ func _physics_process(delta: float) -> void:
 	skill1_cd = maxf(0.0, skill1_cd - delta)
 	skill2_cd = maxf(0.0, skill2_cd - delta)
 	action_anim_timer = maxf(0.0, action_anim_timer - delta)
+	_tick_basic_strike(delta)
 	skill1_buffer_timer = maxf(0.0, skill1_buffer_timer - delta)
 	_isfp_turn_grace_timer = maxf(0.0, _isfp_turn_grace_timer - delta)
 	if paint_slow_timer > 0.0:
@@ -683,10 +696,11 @@ func _physics_process(delta: float) -> void:
 	if action_anim_state == "light" and isfp_light_active:
 		var elapsed_time: float = 0.20 - action_anim_timer
 		# 第 7-9 帧（0.10s <= t <= 0.15s）：激活稳定单次轻击判定
-		if elapsed_time >= 0.10 and elapsed_time <= 0.15 and not light_attack_hit_registered:
+		if elapsed_time >= 5.0 * COMBAT_FRAME - 0.0001 and elapsed_time <= 0.15 and not light_attack_hit_registered:
 			_check_isfp_light_hitbox()
+			_fire_basic_weapon()
 		# 取消窗口：从第 8 帧（命中确认后）或后摇阶段（第 8-12 帧，t >= 0.116s）允许立即派生取消
-		if elapsed_time >= 0.116 or has_hit_target_in_attack:
+		if has_hit_target_in_attack:
 			can_cancel_attack = true
 	elif action_anim_state == "paint_light" and not paint_light_fired and action_anim_timer > 0.0:
 		if hitstun_timer > 0.0:
@@ -694,13 +708,15 @@ func _physics_process(delta: float) -> void:
 			action_anim_state = ""
 		elif action_anim_timer <= 0.0751:
 			_launch_paint_light_orb()
+			_fire_basic_weapon()
 	elif action_anim_state == "heavy" and isfp_heavy_active:
 		var elapsed_heavy: float = 0.38 - action_anim_timer
 		# 重击判定生效期（第 5-8 帧，0.17s <= t <= 0.31s）：向前重击覆盖
 		if elapsed_heavy >= 0.17 and elapsed_heavy <= 0.31 and not heavy_attack_hit_registered:
 			_check_isfp_heavy_hitbox()
+			_fire_basic_weapon()
 		# 重击取消窗口：命中确认后（On-Hit Cancel）或后摇阶段（第 10 帧起，t >= 0.33s）允许衔接 dash、技能与大招
-		if elapsed_heavy >= 0.33 or has_hit_target_in_attack:
+		if has_hit_target_in_attack:
 			can_cancel_attack = true
 	elif action_anim_state == "skill1" and isfp_skill1_active:
 		# 第 5-8 帧准时生成投射物
@@ -808,6 +824,7 @@ func _physics_process(delta: float) -> void:
 		air_jumps_left = 1
 
 	var inp: Dictionary = _read_inputs()
+	_apply_combat_input_buffer(delta, inp)
 	if _ink_field_time > 0.0:
 		if _tick_ink_field(delta, inp):
 			return
@@ -858,12 +875,12 @@ func _physics_process(delta: float) -> void:
 		jump_buffer_timer = 0.12
 	if bool(inp["light_just"]):
 		attack_buffer_type = "light"
-		attack_buffer_timer = 0.14
+		attack_buffer_timer = COMBAT_INPUT_BUFFER
 	elif bool(inp["heavy_just"]):
 		attack_buffer_type = "heavy"
-		attack_buffer_timer = 0.14
+		attack_buffer_timer = COMBAT_INPUT_BUFFER
 	if bool(inp["skill1_just"]):
-		skill1_buffer_timer = 0.10 # 4-5 帧预输入缓冲队列
+		skill1_buffer_timer = COMBAT_INPUT_BUFFER
 
 	if guard_held and not _was_guard_held and is_on_floor() and can_act and shield_hp > 0.0:
 		parry_window_timer = 0.14
@@ -950,10 +967,10 @@ func _physics_process(delta: float) -> void:
 					attack_buffer_timer = 0.0
 					if attack_buffer_type == "light":
 						_perform_light_attack()
-						_trigger_held_weapon_bonus(false)
+						_weapon_strike = "light"
 					else:
 						_perform_heavy_attack()
-						_trigger_held_weapon_bonus(true)
+						_weapon_strike = "heavy"
 				elif dash_ghost_timer <= 0.0 and not _uses_isfp_dash_sheet():
 					dash_ghost_timer = 0.042
 					var vfx := BattleVFX.get_current(get_tree())
@@ -1017,7 +1034,8 @@ func _physics_process(delta: float) -> void:
 		var allow_light_cancel: bool = can_cancel_attack and action_anim_state == "light" and attack_buffer_timer > 0.0 and basic_cd <= 0.0
 		var allow_heavy_cancel: bool = can_cancel_attack and action_anim_state == "heavy" and attack_buffer_timer > 0.0 and basic_cd <= 0.0
 		var allow_hit_heavy_cancel: bool = can_hit_cancel and attack_buffer_timer > 0.0 and attack_buffer_type == "heavy"
-		if (not guarding and dash_timer <= 0.0 and basic_cd <= 0.0 and attack_buffer_timer > 0.0) or allow_light_cancel or allow_heavy_cancel or allow_hit_heavy_cancel:
+		var basic_ready := action_anim_timer <= 0.0 or can_cancel_attack
+		if (basic_ready and not guarding and dash_timer <= 0.0 and basic_cd <= 0.0 and attack_buffer_timer > 0.0) or allow_light_cancel or allow_heavy_cancel or allow_hit_heavy_cancel:
 			if allow_light_cancel or allow_heavy_cancel or allow_hit_heavy_cancel:
 				action_anim_timer = 0.0
 				action_anim_state = ""
@@ -1026,10 +1044,10 @@ func _physics_process(delta: float) -> void:
 			attack_buffer_timer = 0.0
 			if attack_buffer_type == "light":
 				_perform_light_attack()
-				_trigger_held_weapon_bonus(false)
+				_weapon_strike = "light"
 			else:
 				_perform_heavy_attack()
-				_trigger_held_weapon_bonus(true)
+				_weapon_strike = "heavy"
 	else:
 		guarding = false
 		# 空中受击方向影响（DI）：受击硬直时按左右方向微调击飞轨迹
@@ -1211,7 +1229,8 @@ func _sync_animation_state() -> void:
 		_play_anim("idle")
 
 func _perform_light_attack() -> void:
-	var is_isfp: bool = (fighter_id == "isfp") or (anim_player and anim_player.has_animation("light"))
+	_melee_contacts.clear()
+	var is_isfp := fighter_id == "isfp"
 	has_hit_target_in_attack = false
 	can_cancel_attack = false
 	light_attack_hit_registered = false
@@ -1230,7 +1249,7 @@ func _perform_light_attack() -> void:
 		# 严格 12 帧（60 FPS = 0.20s）时间轴切片
 		action_anim_state = "light"
 		action_anim_timer = 0.20
-		basic_cd = 0.133 # 第 8 帧起冷却解除，允许无缝衔接下一次轻击缓冲
+		basic_cd = 0.20
 		isfp_light_active = true
 		isfp_startup_step_timer = 0.034 # 第 1-2 帧微弱前进惯性/滑步补偿（~2 帧）
 		if is_on_floor():
@@ -1248,7 +1267,7 @@ func _perform_light_attack() -> void:
 		trigger_squash(1.12, 0.90)
 		spawn_slash_arc(-65.0, 48.0, 90.0, theme_color.lightened(0.25), 0.14)
 		AudioManager.play_sfx("swing_light", -6.0, randf_range(0.94, 1.1))
-		_perform_melee(8, Vector2(facing * 240.0, -120.0), false)
+		_queue_basic_strike(6, 8, 2, _perform_melee.bind(8, Vector2(facing * 240.0, -120.0), false))
 
 func _standing_in_own_paint() -> bool:
 	if not is_on_floor():
@@ -1277,14 +1296,16 @@ func _check_isfp_light_hitbox() -> void:
 	if light_attack_hit_registered:
 		return
 	var reach := 88.0 if action_anim_timer <= 0.084 else 76.0
-	var hit := _check_isfp_attack_box(Rect2(-8.0, -96.0, reach + 8.0, 48.0), 8, Vector2(facing * 220.0, -90.0))
+	var hit := _check_attack_box(Rect2(-8.0, -96.0, reach + 8.0, 48.0), 8, Vector2(facing * 220.0, -90.0), false, true)
 	if hit:
 		light_attack_hit_registered = true
 		has_hit_target_in_attack = true
 		can_cancel_attack = true
+		basic_cd = minf(basic_cd, maxf(0.0, 8.0 * COMBAT_FRAME - (0.20 - action_anim_timer)))
 
 func _perform_heavy_attack() -> void:
-	var is_isfp: bool = (fighter_id == "isfp") or (anim_player and anim_player.has_animation("heavy"))
+	_melee_contacts.clear()
+	var is_isfp := fighter_id == "isfp"
 	has_hit_target_in_attack = false
 	can_cancel_attack = false
 	heavy_attack_hit_registered = false
@@ -1293,7 +1314,7 @@ func _perform_heavy_attack() -> void:
 		# 不等长帧率节奏（总计 0.38s）：前摇蓄势(0.17s) -> 强力下劈判定(0.17-0.31s) -> 顺畅收招(0.31-0.38s)
 		action_anim_state = "heavy"
 		action_anim_timer = 0.38
-		basic_cd = 0.33 # 后摇阶段冷却解除，允许衔接预输入动作
+		basic_cd = 0.38
 		isfp_heavy_active = true
 		isfp_startup_step_timer = 0.05 # 前摇前踏步补偿（防止贴身空挥）
 		if is_on_floor():
@@ -1310,31 +1331,32 @@ func _perform_heavy_attack() -> void:
 		trigger_squash(1.20, 0.85)
 		spawn_slash_arc(-125.0, 55.0, 118.0, Color("#fde047"), 0.20)
 		AudioManager.play_sfx("swing_heavy", -4.0, randf_range(0.92, 1.06))
-		_perform_melee(13, Vector2(facing * 360.0, -210.0), true)
+		_queue_basic_strike(10, 14, 2, _perform_melee.bind(13, Vector2(facing * 360.0, -210.0), true))
 
 func _check_isfp_heavy_hitbox() -> void:
 	if heavy_attack_hit_registered:
 		return
 	var reach := 82.0 if action_anim_timer > 0.16 else 108.0
-	var hit := _check_isfp_attack_box(Rect2(-6.0, -108.0, reach + 6.0, 62.0), 14, Vector2(facing * 340.0, -230.0))
+	var hit := _check_attack_box(Rect2(-6.0, -108.0, reach + 6.0, 62.0), 14, Vector2(facing * 340.0, -230.0), false, true)
 	if hit:
 		heavy_attack_hit_registered = true
 		has_hit_target_in_attack = true
 		can_cancel_attack = true
 		can_hit_cancel = true
 
-func _check_isfp_attack_box(local_box: Rect2, damage: int, knockback: Vector2) -> bool:
+func _check_attack_box(local_box: Rect2, damage: int, knockback: Vector2, is_ultimate := false, deduplicate := false) -> bool:
 	if facing < 0:
 		local_box.position.x = -local_box.end.x
 	var attack_box := Rect2(global_position + local_box.position, local_box.size)
 	var fighters := get_tree().get_nodes_in_group("fighters")
+	var hit := false
 	for node in fighters:
 		var opponent := node as BaseFighter
 		if opponent != null and opponent != self and opponent.paint_counter != null:
 			opponent.paint_counter.check_afterimage_attack(self, attack_box)
 	for node in fighters:
 		var target := node as BaseFighter
-		if target == null or target == self or target.is_ko or target.hp <= 0:
+		if target == null or target == self or target.is_ko or target.battle_locked or target.hp <= 0:
 			continue
 		if target.invincible_timer > 0.0:
 			continue
@@ -1344,9 +1366,15 @@ func _check_isfp_attack_box(local_box: Rect2, damage: int, knockback: Vector2) -
 			continue
 		var bounds := hurtbox.global_transform * Rect2(-shape.size * 0.5, shape.size)
 		if attack_box.intersects(bounds):
-			target.take_damage(damage, knockback, self, false)
-			return true
-	return false
+			var target_id := target.get_instance_id()
+			if deduplicate and _melee_contacts.has(target_id):
+				continue
+			if deduplicate:
+				_melee_contacts[target_id] = true
+			if target.guarding and not is_ultimate and int(signf(global_position.x - target.global_position.x)) == target.facing:
+				_basic_blocked = true
+			hit = target.take_damage(damage, knockback, self, is_ultimate) or hit
+	return hit
 
 func _process_charge_skill(delta: float, can_act: bool, horiz: float, guard_held: bool, up_held: bool, inp: Dictionary) -> bool:
 	if not can_act:
@@ -1505,44 +1533,64 @@ func on_ultimate_cast() -> void:
 	GameManager.trigger_hitstop(0.18)
 	_perform_melee(26, Vector2(facing * 520.0, -320.0), true, 175.0, true)
 
+# Character-specific basic attacks schedule their active-frame callback here.
+# Return true only for a clean hit; blocked attacks cannot unlock hit cancels.
+func _queue_basic_strike(startup_frames: int, recovery_frames: int, whiff_extra_frames: int, strike: Callable) -> void:
+	_basic_strike = strike
+	_basic_startup = float(startup_frames) * COMBAT_FRAME / _get_attack_speed_mult()
+	_basic_recovery = float(recovery_frames) * COMBAT_FRAME
+	_basic_whiff_extra = float(whiff_extra_frames) * COMBAT_FRAME
+	can_hit_cancel = false
+	can_cancel_attack = false
+	has_hit_target_in_attack = false
+	var minimum_duration := _basic_startup + _basic_recovery
+	basic_cd = maxf(basic_cd, minimum_duration)
+	action_anim_timer = maxf(action_anim_timer, minimum_duration)
+
+func _tick_basic_strike(delta: float) -> void:
+	if not _basic_strike.is_valid():
+		return
+	if is_ko or battle_locked or hitstun_timer > 0.0 or is_instance_valid(_ink_field_owner):
+		_basic_strike = Callable()
+		return
+	_basic_startup -= delta
+	if _basic_startup > 0.00001:
+		return
+	var strike := _basic_strike
+	_basic_strike = Callable()
+	_basic_blocked = false
+	var hit := bool(strike.call())
+	_fire_basic_weapon()
+	if not hit:
+		var recovery := _basic_recovery + (0.0 if _basic_blocked else _basic_whiff_extra)
+		basic_cd = maxf(basic_cd, recovery)
+		action_anim_timer = maxf(action_anim_timer, recovery)
+
+func _fire_basic_weapon() -> void:
+	if _weapon_strike != "":
+		var heavy := _weapon_strike == "heavy"
+		_weapon_strike = ""
+		_trigger_held_weapon_bonus(heavy)
+
+func _apply_combat_input_buffer(delta: float, input: Dictionary) -> void:
+	var attack_locked := action_anim_timer > 0.0 and (action_anim_state.begins_with("light") or action_anim_state.begins_with("heavy") or action_anim_state == "paint_light") and not can_cancel_attack
+	var locked := attack_locked or hitstun_timer > 0.0 or shield_broken_timer > 0.0
+	for key in ["dash_just", "skill1_just", "skill2_just", "ult_just"]:
+		if _combat_buffer.has(key):
+			_combat_buffer[key] -= delta
+			if _combat_buffer[key] <= 0.0:
+				_combat_buffer.erase(key)
+		if locked and bool(input[key]):
+			_combat_buffer[key] = COMBAT_INPUT_BUFFER
+			input[key] = false
+		elif not locked and _combat_buffer.has(key):
+			_combat_buffer.erase(key)
+			input[key] = true
+
 func _perform_melee(damage: int, knockback: Vector2, is_heavy: bool, custom_range: float = -1.0, is_ultimate: bool = false) -> bool:
-	_melee_contacts.clear()
-	current_attack_damage = damage
-	current_attack_knockback = knockback
-	current_attack_is_ult = is_ultimate
-
-	# 1. 物理层 Hitbox 动态开启
-	if hitbox_shape:
-		if not hitbox_shape.resource_local_to_scene:
-			hitbox_shape.resource_local_to_scene = true
-		if custom_range > 0.0:
-			hitbox_shape.size = Vector2(custom_range, default_hitbox_size.y if not is_heavy else default_hitbox_size.y * 1.5)
-			if hitbox_col:
-				hitbox_col.position = Vector2(custom_range * 0.5, default_hitbox_pos.y)
-		else:
-			hitbox_shape.size = default_hitbox_size
-			if hitbox_col:
-				hitbox_col.position = default_hitbox_pos
-
-	if hitbox_col:
-		hitbox_col.disabled = false
-	hitbox_active_timer = 0.18 if (is_heavy or is_ultimate) else 0.12
-
-	# 2. 保留数学判定兜底检测，保证 AI 与非 Area2D 实体交互正常
-	var hit_any: bool = false
 	var reach: float = (custom_range if custom_range > 0.0 else (118.0 if is_heavy else 92.0)) + _get_melee_range_bonus()
-	for node in get_tree().get_nodes_in_group("fighters"):
-		if node == self or not (node is BaseFighter):
-			continue
-		var target := node as BaseFighter
-		if target.is_ko:
-			continue
-		var diff: Vector2 = target.global_position - global_position
-		if (int(signf(diff.x)) == facing or absf(diff.x) < 28.0) and absf(diff.x) < reach and absf(diff.y) < 92.0:
-			_melee_contacts[target.get_instance_id()] = true
-			target.take_damage(damage, knockback, self, is_ultimate)
-			hit_any = true
-	return hit_any
+	var box := Rect2(-8.0, -108.0 if is_heavy else -96.0, reach + 8.0, 76.0 if is_heavy else 62.0)
+	return _check_attack_box(box, damage, knockback, is_ultimate)
 
 func register_combo_hit(dealt_damage: int) -> void:
 	current_combo_hits += 1
@@ -1712,6 +1760,8 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 	return true
 
 func _interrupt_move_on_hit() -> void:
+	_weapon_strike = ""
+	_basic_strike = Callable()
 	_end_ink_field()
 	if paint_ultimate != null and paint_ultimate.active:
 		paint_ultimate.finish()
