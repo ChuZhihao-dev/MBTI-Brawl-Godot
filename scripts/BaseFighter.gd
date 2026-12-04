@@ -23,7 +23,11 @@ var hp: int = 110
 var ep: float = 0.0
 var facing: int = 1
 var is_ko: bool = false
-var battle_locked: bool = false
+var battle_locked: bool = false:
+	set(value):
+		battle_locked = value
+		if value:
+			_on_battle_locked()
 
 # AI 接管支持（任意角色自动支持 1P vs AI 对战）
 var is_ai_controlled: bool = false
@@ -510,9 +514,16 @@ func _play_anim(state_name: String, force_reset: bool = false) -> void:
 		(sprite.material as ShaderMaterial).set_shader_parameter("enable_white_key", 1.0 if is_jpg else 0.0)
 	var cell_h: float = tex.get_size().y / float(rows)
 	var sc: float = target_sprite_height / maxf(1.0, cell_h)
+	if cfg.has("body_reference_height"):
+		var idle_tex := _sheet_textures.get("idle") as Texture2D
+		var idle_cfg: Dictionary = _sheet_configs.get("idle", {})
+		if idle_tex != null:
+			var idle_cell_height := idle_tex.get_height() / float(idle_cfg.get("rows", 1))
+			var idle_body_height := float(idle_cfg.get("body_reference_height", idle_cell_height))
+			sc = target_sprite_height * idle_body_height / (idle_cell_height * float(cfg["body_reference_height"]))
 	_base_sprite_scale = Vector2(sc, sc)
 	sprite.scale = _base_sprite_scale
-	sprite.position = Vector2(0.0, -target_sprite_height * 0.5)
+	sprite.position = Vector2(0.0, -(cell_h * 0.5 - 3.0) * sc + 4.0 if cfg.has("body_reference_height") else -target_sprite_height * 0.5)
 
 func _advance_anim(delta: float) -> void:
 	# 【核心修复】：如果当前 AnimationPlayer 正在播放动画，直接返回，绝不插手覆盖帧！
@@ -824,6 +835,8 @@ func _physics_process(delta: float) -> void:
 		air_jumps_left = 1
 
 	var inp: Dictionary = _read_inputs()
+	if _process_directional_action(delta, inp):
+		return
 	_apply_combat_input_buffer(delta, inp)
 	if _ink_field_time > 0.0:
 		if _tick_ink_field(delta, inp):
@@ -1153,6 +1166,11 @@ func _physics_process(delta: float) -> void:
 		var final_sy: float = 1.0 if isfp_skill1_pose else _juice_scale.y * breath_sy
 		sprite.scale = Vector2(_base_sprite_scale.x * final_sx, _base_sprite_scale.y * final_sy)
 		sprite.position.y = -target_sprite_height * 0.5 * final_sy + 4.0
+		var sheet_cfg: Dictionary = _sheet_configs.get(_current_anim, {})
+		if fighter_id == "enfj" and sheet_cfg.has("body_reference_height") and sprite.texture != null:
+			sprite.scale = _base_sprite_scale
+			var cell_height := sprite.texture.get_height() / float(sprite.vframes)
+			sprite.position.y = -(cell_height * 0.5 - 3.0) * sprite.scale.y + 4.0
 		if fighter_id == "isfp" and anim_player != null:
 			if anim_player.assigned_animation == "dash":
 				sprite.position.y = -204.0 * sprite.scale.y
@@ -1347,7 +1365,11 @@ func _check_isfp_heavy_hitbox() -> void:
 func _check_attack_box(local_box: Rect2, damage: int, knockback: Vector2, is_ultimate := false, deduplicate := false) -> bool:
 	if facing < 0:
 		local_box.position.x = -local_box.end.x
-	var attack_box := Rect2(global_position + local_box.position, local_box.size)
+	return _check_world_attack_box(Rect2(global_position + local_box.position, local_box.size),
+		damage, knockback, is_ultimate, deduplicate)
+
+func _check_world_attack_box(attack_box: Rect2, damage: int, knockback: Vector2,
+		is_ultimate := false, deduplicate := false, impact: Vector3 = Vector3.ZERO) -> bool:
 	var fighters := get_tree().get_nodes_in_group("fighters")
 	var hit := false
 	for node in fighters:
@@ -1360,21 +1382,37 @@ func _check_attack_box(local_box: Rect2, damage: int, knockback: Vector2, is_ult
 			continue
 		if target.invincible_timer > 0.0:
 			continue
-		var hurtbox := target.get_node("Hurtbox/CollisionShape2D") as CollisionShape2D
-		var shape := hurtbox.shape as RectangleShape2D
-		if hurtbox.disabled or shape == null:
-			continue
-		var bounds := hurtbox.global_transform * Rect2(-shape.size * 0.5, shape.size)
-		if attack_box.intersects(bounds):
+		var bounds := target.get_hurtbox_bounds()
+		if bounds.has_area() and attack_box.intersects(bounds):
 			var target_id := target.get_instance_id()
 			if deduplicate and _melee_contacts.has(target_id):
 				continue
 			if deduplicate:
 				_melee_contacts[target_id] = true
-			if target.guarding and not is_ultimate and int(signf(global_position.x - target.global_position.x)) == target.facing:
+			if impact == Vector3.ZERO and target.guarding and not is_ultimate and int(signf(global_position.x - target.global_position.x)) == target.facing:
 				_basic_blocked = true
-			hit = target.take_damage(damage, knockback, self, is_ultimate) or hit
+			hit = target.take_damage(damage, knockback, self, is_ultimate, impact) or hit
+			if hitstun_timer > 0.0 and impact != Vector3.ZERO:
+				break
 	return hit
+
+func get_hurtbox_bounds() -> Rect2:
+	var hurtbox := get_node("Hurtbox/CollisionShape2D") as CollisionShape2D
+	var shape := hurtbox.shape as RectangleShape2D
+	if hurtbox.disabled or shape == null:
+		return Rect2()
+	return hurtbox.global_transform * Rect2(-shape.size * 0.5, shape.size)
+
+func apply_skill_pushback(knockback: Vector2) -> void:
+	_interrupt_move_on_hit()
+	velocity = knockback
+	hitstun_timer = maxf(hitstun_timer, 0.2)
+
+func _process_directional_action(_delta: float, _input: Dictionary) -> bool:
+	return false
+
+func _on_battle_locked() -> void:
+	pass
 
 func _process_charge_skill(delta: float, can_act: bool, horiz: float, guard_held: bool, up_held: bool, inp: Dictionary) -> bool:
 	if not can_act:
@@ -1647,7 +1685,8 @@ func _trigger_air_slam_impact() -> void:
 			var push_x: float = signf(diff.x) if absf(diff.x) > 4.0 else float(facing)
 			target.take_damage(14, Vector2(push_x * 340.0, -390.0), self, false)
 
-func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ultimate: bool = false) -> bool:
+func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ultimate: bool = false,
+		impact: Vector3 = Vector3.ZERO) -> bool:
 	if is_ko or hp <= 0 or invincible_timer > 0.0:
 		return false
 	if amount > 0 and paint_counter != null and paint_counter.absorb(attacker):
@@ -1655,6 +1694,7 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 	var counter_hit: bool = is_instance_valid(attacker) and attacker.paint_counter != null and attacker.paint_counter.applying_pulse
 	var counter_finisher: bool = counter_hit and attacker.paint_counter.finishing_pulse
 	var paint_combo: bool = is_ultimate and is_instance_valid(attacker) and isfp_ultimate_owner == attacker
+	var timed_impact := impact != Vector3.ZERO
 	var eff_amount: int = maxi(1, int(round(float(amount) * 0.65))) if aegis_buff_timer > 0.0 else amount
 	var eff_kb: Vector2 = knockback * (0.78 if aegis_buff_timer > 0.0 else 1.0)
 	var vfx := BattleVFX.get_current(get_tree())
@@ -1673,7 +1713,7 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 		if attacker:
 			attacker.velocity = Vector2(-signf(eff_kb.x) * 320.0, -140.0)
 			attacker.hitstun_timer = maxf(attacker.hitstun_timer, 0.26)
-		if vfx:
+		if vfx and not timed_impact:
 			vfx.spawn_hit_fx(hit_pos + Vector2(facing * 20.0, 0.0), Color("#fde047"), true, false)
 			vfx.spawn_floating_text(hit_pos + Vector2(0.0, -48.0), "完美格挡! +18 EP", Color("#fde047"), 1.18)
 		GameManager.trigger_hitstop(0.11)
@@ -1689,7 +1729,7 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 		if shield_hp > 0.0:
 			_play_paint_guard_impact()
 		AudioManager.play_sfx("block", -2.5, randf_range(0.95, 1.08))
-		if vfx:
+		if vfx and not timed_impact:
 			if not _uses_paint_guard():
 				vfx.spawn_hit_fx(hit_pos + Vector2(facing * 20.0, 0.0), Color("#38bdf8"), false, true)
 			vfx.spawn_floating_text(hit_pos + Vector2(0.0, -34.0), "格挡 -%d" % chip, Color("#7dd3fc"), 0.9)
@@ -1706,7 +1746,7 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 	# 连击伤害递减与防无限连击退递增（Pushback Scaling 防止无限压制）
 	var scaled_amount: int = eff_amount
 	var pushback_mult: float = 1.0
-	if attacker and not is_ultimate and not counter_hit and attacker.current_combo_hits >= 1:
+	if attacker and not is_ultimate and not counter_hit and not timed_impact and attacker.current_combo_hits >= 1:
 		# 连续命中多次普攻时，逐步提升受击方水平击退距离，避免墙角无限循环
 		pushback_mult = 1.0 + float(attacker.current_combo_hits - 1) * 0.18
 		if attacker.current_combo_hits >= 2:
@@ -1728,12 +1768,14 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 	hitstun_timer = (19.0 / 60.0 if counter_finisher else 0.13) if counter_hit else (0.28 if is_ultimate else (0.24 if is_heavy else (0.18 if is_light else 0.15)))
 	paint_counter_knockback = counter_finisher
 	# 受击闪白（Hit Flash）：轻击 2 帧（0.033s）；重击 3 帧（0.05s）；奥义 0.18s
-	hit_flash_timer = 2.0 / 60.0 if paint_combo or counter_hit else (0.18 if is_ultimate else (0.05 if is_heavy else (0.033 if is_light else 0.1)))
-	if (paint_combo or counter_hit) and sprite and sprite.material is ShaderMaterial:
+	hit_flash_timer = 2.0 / 60.0 if paint_combo or counter_hit or timed_impact else (0.18 if is_ultimate else (0.05 if is_heavy else (0.033 if is_light else 0.1)))
+	if timed_impact and rig != null and rig.visible:
+		rig.set_flash(1.0, Color.WHITE)
+	elif (paint_combo or counter_hit or timed_impact) and sprite and sprite.material is ShaderMaterial:
 		sprite.material.set_shader_parameter("flash_amount", 1.0)
 	trigger_squash(0.82, 1.22 if is_heavy else 1.15)
 	AudioManager.play_sfx("hit_heavy" if is_heavy else "hit_light", -2.0 if is_heavy else -4.0, randf_range(0.93, 1.08))
-	if vfx:
+	if vfx and not timed_impact:
 		var fx_col: Color = attacker.theme_color if attacker else theme_color
 		var is_paint: bool = (attacker != null and attacker.fighter_id == "isfp")
 		if not (is_paint and is_light):
@@ -1749,11 +1791,13 @@ func take_damage(amount: int, knockback: Vector2, attacker: BaseFighter, is_ulti
 		return true
 	# 顿帧（Hitstop）：轻击 2-3 帧（0.05s）；重击分层 5 帧（0.083s）；大招 0.11s
 	var inspiration_hit := is_instance_valid(attacker) and attacker.action_anim_state == "inspiration_dash"
-	GameManager.trigger_hitstop(7.0 / 60.0 if inspiration_hit else (0.11 if is_ultimate else (0.083 if is_heavy else 0.05)))
+	var hitstop := 7.0 / 60.0 if inspiration_hit else (0.11 if is_ultimate else (0.083 if is_heavy else 0.05))
+	GameManager.trigger_hitstop(impact.x * COMBAT_FRAME if timed_impact else hitstop)
 	# 镜头震屏：轻击克制轻巧（2.5px，0.06s）；重击沉稳有力（7.5px，0.14s）；大招震撼（13px，0.22s）
 	var shake_amp: float = 13.0 if is_ultimate else (7.5 if is_heavy else (2.5 if is_light else 4.5))
 	var shake_dur: float = 0.22 if is_ultimate else (0.14 if is_heavy else (0.06 if is_light else 0.1))
-	GameManager.trigger_shake(10.0 if inspiration_hit else shake_amp, 0.16 if inspiration_hit else shake_dur,
+	GameManager.trigger_shake(impact.y if timed_impact else (10.0 if inspiration_hit else shake_amp),
+		impact.z * COMBAT_FRAME if timed_impact else (0.16 if inspiration_hit else shake_dur),
 		Vector2(signf(eff_kb.x), -0.25))
 	if hp <= 0:
 		_trigger_ko(attacker, is_ultimate)

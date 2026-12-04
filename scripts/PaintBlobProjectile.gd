@@ -28,11 +28,17 @@ var _platforms: Array[Dictionary] = []
 
 func _ready() -> void:
 	z_index = 28
+	add_to_group("projectiles")
 	_ground_y = GameManager.get_stage_ground_y()
 	_platforms = GameManager.get_stage_platforms()
 	# 随蓄力时间略增颜料块大小
 	blob_radius = 12.0 + float(charge_level - 1) * 3.5
 	hit_radius = 22.0 + float(charge_level - 1) * 5.0
+
+func reflect(new_owner: BaseFighter) -> void:
+	owner_fighter = new_owner
+	velocity = -velocity
+	_elapsed = 0.0
 
 func _physics_process(delta: float) -> void:
 	_elapsed += delta

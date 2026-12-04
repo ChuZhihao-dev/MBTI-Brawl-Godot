@@ -4,6 +4,51 @@ class_name ENFJFighter
 const LIGHT_STATES: Array[String] = ["light_1", "light_2", "light_3", "light_4", "light_5"]
 const HEAVY_STATES: Array[String] = ["heavy_1", "heavy_2", "heavy_3"]
 const HEAVY_CALLOUTS: Array[String] = ["耀光劈斩!", "破晓横扫!", "正气重击!"]
+const FORWARD_U := "forward_U"
+const DOWN_U := "down_U"
+const DIRECTIONAL_U_COOLDOWN := 5.5
+const FORWARD_U_HEIGHT := 260.0
+const FORWARD_U_WIDTH := 76.0
+const DIRECTIONAL_U_ASSETS := "res://assets/fighters/enfj/newframes/"
+const FORWARD_U_FOOT_OFFSET := 153.0 # Sole baseline relative to the center of one atlas cell.
+const DOWN_U_FOOT_OFFSET := 114.0
+const FORWARD_U_TICKS_PER_FRAME := 3
+const FORWARD_U_PULSE_TICKS := 30
+const FORWARD_U_HOLD_TICKS := 4 * FORWARD_U_PULSE_TICKS
+const FORWARD_U_BEAM_FADE_TICKS := 24
+const FORWARD_U_FEATHER_TICKS := 48
+const DOWN_U_SWORD_CENTERS := [Vector2(97, 267), Vector2(91, 267), Vector2(88, 266)]
+const DOWN_U_TRAVEL_TICKS := 4
+const DOWN_U_HOLD_TICKS := 60
+const DOWN_U_ARC_END_TICKS := 12
+const DOWN_U_FADE_TICKS := 48
+
+@export_range(120.0, 160.0, 1.0, "suffix:px") var forward_u_offset_x := 140.0
+
+var forward_u_cd := 0.0
+var down_u_cd := 0.0
+var _directional_u_frame := 0
+var _directional_u_buffer := 0.0
+var _down_u_chord_buffer := 0.0
+var _buffered_directional_u := ""
+var _directional_u_facing := 1
+var _forward_u_anchor := Vector2.ZERO
+var _forward_u_facing := 1
+var _forward_u_tick := 0
+var _forward_u_column_tick := 0
+var _forward_u_column_fx: Array[Sprite2D] = []
+var _down_u_shield: Sprite2D
+var _down_u_arc: Sprite2D
+var _down_u_fade: Sprite2D
+var _down_u_start := Vector2.ZERO
+var _down_u_stop := Vector2.ZERO
+var _down_u_facing := 1
+var _down_u_tick := 0
+var _down_u_arc_tick := 0
+var _down_u_contacts: Dictionary = {}
+var _forward_u_fx_textures: Array[Texture2D] = []
+var _down_u_fx_textures: Array[Texture2D] = []
+var _directional_u_additive: CanvasItemMaterial
 
 var aura_buff_timer: float = 0.0
 var _aura_pulse: float = 0.0
@@ -21,6 +66,309 @@ func _ready() -> void:
 	theme_color = Color("#059669")
 	super._ready()
 	_setup_aura_sprite()
+	_directional_u_additive = CanvasItemMaterial.new()
+	_directional_u_additive.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	for sheet in ["forward_u_vfx_pillar.png", "forward_u_vfx_shards.png", "forward_u_vfx_feathers.png"]:
+		_forward_u_fx_textures.append(load(DIRECTIONAL_U_ASSETS + sheet) as Texture2D)
+	for sheet in ["down_u_vfx_shield.png", "down_u_vfx_arc.png", "down_u_vfx_fade.png"]:
+		_down_u_fx_textures.append(load(DIRECTIONAL_U_ASSETS + sheet) as Texture2D)
+
+func _make_directional_u_fx(texture: Texture2D, columns: int, depth: int) -> Sprite2D:
+	var effect := Sprite2D.new()
+	effect.texture = texture
+	effect.hframes = columns
+	effect.z_as_relative = false
+	effect.z_index = depth
+	effect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	effect.material = _directional_u_additive
+	effect.hide()
+	add_child(effect)
+	return effect
+
+func _spawn_forward_u_fx() -> void:
+	for i in range(_forward_u_fx_textures.size()):
+		var effect := _make_directional_u_fx(_forward_u_fx_textures[i], 4, 2 if i == 2 else 0)
+		effect.top_level = true
+		if effect.texture:
+			var ratio := FORWARD_U_HEIGHT / effect.texture.get_height()
+			effect.scale = Vector2.ONE * ratio
+		effect.global_position = _forward_u_anchor - Vector2(0.0, FORWARD_U_HEIGHT * 0.5)
+		effect.visible = i < 2
+		_forward_u_column_fx.append(effect)
+
+func _process_directional_action(delta: float, input: Dictionary) -> bool:
+	var next_frame := _next_directional_u_frame()
+	if _directional_u_frame == 12 and next_frame > 12:
+		_end_directional_u()
+	_directional_u_buffer = maxf(0.0, _directional_u_buffer - delta)
+	_down_u_chord_buffer = maxf(0.0, _down_u_chord_buffer - delta)
+	var forward_pressed := float(input["horiz"]) * facing > 0.0
+	var down_pressed := bool(input["guard_held"])
+	var skill_pressed := bool(input["skill1_just"])
+	var up_pressed := bool(input["up_held"])
+	if skill_pressed and not (down_pressed or forward_pressed or up_pressed) and charging_slot == "" and _directional_u_frame == 0:
+		_down_u_chord_buffer = COMBAT_INPUT_BUFFER
+	var down_after_u := (down_pressed and not _was_guard_held and bool(input["skill1_held"])
+		and not is_zero_approx(_down_u_chord_buffer) and is_zero_approx(down_u_cd)
+		and (charging_slot == "" or (charging_slot == "skill1" and charge_dir == "neutral")))
+	if not up_pressed and ((skill_pressed and (down_pressed or forward_pressed)) or down_after_u):
+		input["skill1_just"] = false
+		_combat_buffer.erase("skill1_just")
+		skill1_buffer_timer = 0.0
+		_down_u_chord_buffer = 0.0
+		if down_after_u and charging_slot == "skill1":
+			charging_slot = ""
+			_charge_particles.clear()
+		if charging_slot == "" and _directional_u_frame == 0:
+			_directional_u_buffer = COMBAT_INPUT_BUFFER
+			_buffered_directional_u = DOWN_U if down_pressed else FORWARD_U
+
+	if _directional_u_frame > 0:
+		_was_guard_held = down_pressed
+		if action_anim_state == FORWARD_U:
+			_forward_u_tick += 1
+		else:
+			_down_u_tick += 1
+		_tick_directional_u(next_frame)
+		return true
+
+	if is_zero_approx(_directional_u_buffer) or not is_on_floor() or charging_slot != "":
+		return false
+	var cooldown := down_u_cd if _buffered_directional_u == DOWN_U else forward_u_cd
+	if not is_zero_approx(cooldown):
+		return false
+	if dash_timer > 0.0 or hitstun_timer > 0.0 or shield_broken_timer > 0.0 or not is_zero_approx(action_anim_timer):
+		return false
+	if not _sheet_textures.has(_buffered_directional_u):
+		return false
+	_was_guard_held = down_pressed
+	_start_directional_u(_buffered_directional_u)
+	return true
+
+func _start_directional_u(move: String) -> void:
+	_directional_u_buffer = 0.0
+	_directional_u_facing = facing
+	var cooldown := 0.0 if practice_skip_skill_cooldowns else DIRECTIONAL_U_COOLDOWN
+	if move == DOWN_U:
+		down_u_cd = cooldown
+		_down_u_tick = 0
+	else:
+		_clear_forward_u_column()
+		_forward_u_tick = 0
+		forward_u_cd = cooldown
+	guarding = false
+	parry_window_timer = 0.0
+	can_cancel_attack = false
+	can_hit_cancel = false
+	jump_buffer_timer = 0.0
+	attack_buffer_timer = 0.0
+	skill1_buffer_timer = 0.0
+	_combat_buffer.clear()
+	action_anim_state = move
+	action_anim_timer = (12 * FORWARD_U_TICKS_PER_FRAME if move == FORWARD_U else 16) * COMBAT_FRAME
+	_play_anim(move, true)
+	var foot_offset := DOWN_U_FOOT_OFFSET if move == DOWN_U else FORWARD_U_FOOT_OFFSET
+	sprite.position.y = -foot_offset * sprite.scale.y + 4.0
+	sprite.rotation = 0.0
+	sprite.offset.x = 0.0
+	if move == DOWN_U:
+		_down_u_shield = _make_directional_u_fx(_down_u_fx_textures[0], 3, 2)
+		_down_u_shield.scale = Vector2.ONE * (sprite.scale.x * 113.0 / 670.0)
+		_down_u_shield.flip_h = _directional_u_facing < 0
+		_down_u_shield.show()
+	else:
+		AudioManager.play_sfx("skill_wave", -9.0, 1.24)
+	_tick_directional_u(1)
+
+func _tick_directional_u(frame: int) -> void:
+	_directional_u_frame = frame
+	velocity = Vector2.ZERO
+	sprite.frame = frame - 1
+	if action_anim_state == DOWN_U:
+		_tick_down_u(frame)
+	else:
+		_tick_forward_u(frame)
+	if hitstun_timer > 0.0:
+		_end_directional_u()
+	queue_redraw()
+
+func _next_directional_u_frame() -> int:
+	if action_anim_state == FORWARD_U:
+		return 1 + floori(float(_forward_u_tick + 1) / FORWARD_U_TICKS_PER_FRAME)
+	var tick := _down_u_tick + 1
+	return tick + 1 if tick < 8 else 9 + floori((tick - 8) / 2.0)
+
+func _tick_forward_u(frame: int) -> void:
+	if frame != 6 or _forward_u_tick != 5 * FORWARD_U_TICKS_PER_FRAME:
+		return
+	_forward_u_column_tick = 0
+	_forward_u_facing = _directional_u_facing
+	_forward_u_anchor = Vector2(global_position.x + forward_u_offset_x * _forward_u_facing,
+		GameManager.get_stage_ground_y())
+	_spawn_forward_u_fx()
+	AudioManager.play_sfx("skill_wave", -4.5, 0.84)
+	_hit_forward_u_column(false)
+
+func _hit_forward_u_column(final_hit: bool) -> void:
+	var hitbox := Rect2(_forward_u_anchor - Vector2(FORWARD_U_WIDTH * 0.5, FORWARD_U_HEIGHT),
+		Vector2(FORWARD_U_WIDTH, FORWARD_U_HEIGHT))
+	var knockback := Vector2(_forward_u_facing * (260.0 if final_hit else 20.0), -120.0 if final_hit else -30.0)
+	# Impact profile: hitstop frames, shake pixels, shake frames.
+	var impact := Vector3(4, 6, 4) if final_hit else Vector3(2, 3, 2)
+	_check_world_attack_box(hitbox, 3, knockback, false, false, impact)
+
+func _advance_forward_u_column() -> void:
+	if _forward_u_column_fx.is_empty():
+		return
+	_forward_u_column_tick += 1
+	var fade_tick := _forward_u_column_tick - FORWARD_U_HOLD_TICKS
+	if fade_tick >= FORWARD_U_FEATHER_TICKS:
+		_clear_forward_u_column()
+		return
+	if fade_tick <= 0 and _forward_u_column_tick % FORWARD_U_PULSE_TICKS == 0:
+		_hit_forward_u_column(fade_tick == 0)
+		if _forward_u_column_fx.is_empty():
+			return
+	var beam_opacity := clampf(1.0 - float(fade_tick) / FORWARD_U_BEAM_FADE_TICKS, 0.0, 1.0)
+	for i in range(2):
+		var beam := _forward_u_column_fx[i]
+		beam.modulate.a = beam_opacity
+		beam.visible = beam_opacity > 0.0
+		if beam.visible:
+			beam.frame = floori(_forward_u_column_tick / 5.0) % 4
+	if fade_tick >= 0:
+		var feathers := _forward_u_column_fx[2]
+		feathers.show()
+		feathers.frame = floori(4.0 * fade_tick / FORWARD_U_FEATHER_TICKS)
+		feathers.modulate.a = 1.0 - float(fade_tick) / FORWARD_U_FEATHER_TICKS
+
+func _clear_forward_u_column() -> void:
+	for effect in _forward_u_column_fx:
+		effect.hide()
+		effect.queue_free()
+	_forward_u_column_fx.clear()
+
+func _tick_down_u(frame: int) -> void:
+	if frame <= 3:
+		_down_u_shield.frame = frame - 1
+		var center: Vector2 = DOWN_U_SWORD_CENTERS[frame - 1] - Vector2(181, 181)
+		center.x *= _directional_u_facing
+		_down_u_shield.position = sprite.position + center * sprite.scale
+	elif frame == 4:
+		_clear_down_u_shield()
+		_clear_down_u_arc()
+		_down_u_facing = _directional_u_facing
+		_down_u_arc_tick = 0
+		_down_u_start = global_position + Vector2(40.0 * _down_u_facing, -91.0)
+		_down_u_stop = _down_u_start + Vector2(48.0 * _down_u_facing, 0.0)
+		_down_u_arc = _make_directional_u_fx(_down_u_fx_textures[1], 5, 2)
+		_down_u_arc.top_level = true
+		_down_u_arc.global_position = _down_u_start
+		_down_u_arc.scale = Vector2.ONE * (164.0 / 724.0)
+		_down_u_arc.flip_h = _down_u_facing < 0
+		_down_u_arc.show()
+		AudioManager.play_sfx("swing_heavy", -3.5, 1.06)
+
+func _advance_down_u_arc(delta: float) -> void:
+	if not is_instance_valid(_down_u_arc):
+		return
+	_down_u_arc_tick += 1
+	if _down_u_arc_tick < DOWN_U_TRAVEL_TICKS:
+		_down_u_arc.global_position = _down_u_start.lerp(_down_u_stop,
+			float(_down_u_arc_tick) / DOWN_U_TRAVEL_TICKS)
+		_down_u_arc.frame = floori(_down_u_arc_tick / 2.0)
+		return
+	var held_tick := _down_u_arc_tick - DOWN_U_TRAVEL_TICKS
+	if held_tick < DOWN_U_HOLD_TICKS:
+		_down_u_arc.global_position = _down_u_stop
+		_down_u_arc.frame = 2
+		_apply_down_u_arc_field(delta)
+		return
+	var end_tick := held_tick - DOWN_U_HOLD_TICKS
+	if end_tick < DOWN_U_ARC_END_TICKS:
+		_down_u_arc.frame = 3 + floori(2.0 * end_tick / DOWN_U_ARC_END_TICKS)
+		return
+	var fade_tick := end_tick - DOWN_U_ARC_END_TICKS
+	if fade_tick >= DOWN_U_FADE_TICKS:
+		_clear_down_u_arc()
+		return
+	if fade_tick == 0:
+		_down_u_arc.hide()
+		_down_u_fade = _make_directional_u_fx(_down_u_fx_textures[2], 4, 2)
+		_down_u_fade.top_level = true
+		_down_u_fade.global_position = _down_u_stop
+		_down_u_fade.scale = _down_u_arc.scale
+		_down_u_fade.flip_h = _down_u_arc.flip_h
+		_down_u_fade.show()
+	_down_u_fade.frame = floori(4.0 * fade_tick / DOWN_U_FADE_TICKS)
+	_down_u_fade.modulate.a = 1.0 - float(fade_tick) / DOWN_U_FADE_TICKS
+
+func _apply_down_u_arc_field(delta: float) -> void:
+	for projectile in get_tree().get_nodes_in_group("projectiles"):
+		if not projectile is Node2D or projectile.is_queued_for_deletion() or not projectile.has_method("reflect"):
+			continue
+		var owner = projectile.get("owner_fighter")
+		if not is_instance_valid(owner) or owner == self:
+			continue
+		var start: Vector2 = projectile.global_position
+		var end: Vector2 = start + projectile.velocity * delta
+		if Geometry2D.get_closest_point_to_segment(_down_u_stop, start, end).distance_squared_to(_down_u_stop) <= 80.0 * 80.0:
+			projectile.reflect(self)
+	var field := Rect2(_down_u_stop - Vector2(78.0, 75.0), Vector2(156.0, 150.0))
+	for node in get_tree().get_nodes_in_group("fighters"):
+		var target := node as BaseFighter
+		if target == null or target == self or target.is_ko or target.battle_locked or target.invincible_timer > 0.0:
+			continue
+		var id := target.get_instance_id()
+		var bounds := target.get_hurtbox_bounds()
+		if not _down_u_contacts.has(id) and bounds.has_area() and field.intersects(bounds):
+			_down_u_contacts[id] = true
+			target.apply_skill_pushback(Vector2(520.0 * _down_u_facing, -130.0))
+
+func _clear_down_u_shield() -> void:
+	if is_instance_valid(_down_u_shield):
+		_down_u_shield.hide()
+		_down_u_shield.queue_free()
+	_down_u_shield = null
+
+func _clear_down_u_arc() -> void:
+	for effect in [_down_u_arc, _down_u_fade]:
+		if is_instance_valid(effect):
+			effect.hide()
+			effect.queue_free()
+	_down_u_arc = null
+	_down_u_fade = null
+	_down_u_contacts.clear()
+
+func _end_directional_u() -> void:
+	_directional_u_frame = 0
+	_clear_down_u_shield()
+	if action_anim_state in [FORWARD_U, DOWN_U]:
+		action_anim_state = ""
+		action_anim_timer = 0.0
+
+func _interrupt_move_on_hit() -> void:
+	_end_directional_u()
+	super._interrupt_move_on_hit()
+
+func _on_ko_entered() -> void:
+	_clear_down_u_arc()
+	_clear_forward_u_column()
+	_end_directional_u()
+	super._on_ko_entered()
+
+func _on_battle_locked() -> void:
+	_clear_down_u_arc()
+	_clear_forward_u_column()
+	_directional_u_buffer = 0.0
+	_down_u_chord_buffer = 0.0
+	_end_directional_u()
+
+func set_practice_skill_cooldowns(enabled: bool) -> void:
+	super.set_practice_skill_cooldowns(enabled)
+	if enabled:
+		forward_u_cd = 0.0
+		down_u_cd = 0.0
 
 func _setup_aura_sprite() -> void:
 	var aura_path := "res://assets/fighters/enfj/frames/reduced_v2/aura_loop_sheet.png"
@@ -64,6 +412,13 @@ func get_active_buff_status() -> String:
 	return base_s
 
 func reset_for_new_round(spawn_pos: Vector2, keep_ep_ratio: float = 0.3) -> void:
+	_clear_down_u_arc()
+	_clear_forward_u_column()
+	_end_directional_u()
+	_directional_u_buffer = 0.0
+	_down_u_chord_buffer = 0.0
+	forward_u_cd = 0.0
+	down_u_cd = 0.0
 	aura_buff_timer = 0.0
 	_combo_count = 0
 	_combo_reset_timer = 0.0
@@ -73,6 +428,13 @@ func reset_for_new_round(spawn_pos: Vector2, keep_ep_ratio: float = 0.3) -> void
 	super.reset_for_new_round(spawn_pos, keep_ep_ratio)
 
 func _physics_process(delta: float) -> void:
+	_advance_down_u_arc(delta)
+	_advance_forward_u_column()
+	forward_u_cd = maxf(0.0, forward_u_cd - delta)
+	down_u_cd = maxf(0.0, down_u_cd - delta)
+	if _directional_u_frame > 0 and (hitstun_timer > 0.0 or shield_broken_timer > 0.0
+			or is_instance_valid(isfp_ultimate_owner) or is_instance_valid(_ink_field_owner)):
+		_end_directional_u()
 	if aura_buff_timer > 0.0:
 		aura_buff_timer = maxf(0.0, aura_buff_timer - delta)
 		_aura_pulse += delta * 6.5
